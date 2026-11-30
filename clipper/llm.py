@@ -237,13 +237,20 @@ def _rate_local(text: str, model: str):
     return _parse(reply.get("message", {}).get("content", ""))
 
 
-def _venice_chat(model: str, system: str, text: str, max_tokens: int, timeout: int):
-    """One Venice chat completion. Returns the reply text, or None on error."""
+def _venice_chat(model: str, system: str, text: str, max_tokens: int, timeout: int,
+                 image: str = None, wrap: bool = True):
+    """One Venice chat completion. Returns the reply text, or None on error.
+    `image` is an optional data: URL sent along with the text. `wrap` False
+    sends `text` as it is, not inside transcript tags."""
     global _disabled
+    user = f"<transcript>\n{text}\n</transcript>" if wrap else text
+    if image:
+        user = [{"type": "text", "text": user},
+                {"type": "image_url", "image_url": {"url": image}}]
     payload = {
         "model": model, "temperature": 0, "max_tokens": max_tokens,
         "messages": [{"role": "system", "content": system},
-                     {"role": "user", "content": f"<transcript>\n{text}\n</transcript>"}],
+                     {"role": "user", "content": user}],
         # Send only our own system prompt, not the default Venice one.
         "venice_parameters": {"include_venice_system_prompt": False},
     }
@@ -258,6 +265,10 @@ def _venice_chat(model: str, system: str, text: str, max_tokens: int, timeout: i
     except urllib.error.HTTPError as e:
         if e.code == 401:
             log("LLM: the Venice API key was rejected; using the text heuristic for this run")
+            _disabled = True
+        elif e.code == 402:
+            log("LLM: the Venice balance is empty (error 402). Add credits at "
+                "venice.ai/settings/api; using the text heuristic for this run")
             _disabled = True
         else:
             log(f"LLM: Venice API error {e.code}; using the text heuristic for this window")

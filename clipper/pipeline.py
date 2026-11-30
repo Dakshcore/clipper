@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import llm
+from . import llm, vision
 from .edit import keep_intervals, make_clip
 from .moments import candidate_windows, pick, sentences, windows_from_picks
 from .output import build_sidecar, make_clip_id, write_sidecar
@@ -23,6 +23,36 @@ def _held(lock):
     """Hold `lock` for the heavy local work only. The LLM calls wait on the
     network (measured 9 to 17 s each) and must not block other streams."""
     return lock if lock is not None else contextlib.nullcontext()
+
+
+def _apply_eyes(path, scored: list, scorer, cfg: dict, max_clips: int):
+    """Look at the frames of the best candidates. `scored` is
+    [(score, window, signals)]; returns ([(score, window)], number looked at).
+    A moment with nothing to watch gets score 0. A failed look changes nothing."""
+    out = [(s, w) for s, w, _ in scored]
+    if not vision.enabled(cfg):
+        return out, 0
+    floor, low = float(cfg["min_score"]), float(cfg.get("vision_min", 3))
+    order = sorted(range(len(scored)), key=lambda i: -scored[i][0])
+    looked = 0
+    for i in order[: max_clips + int(cfg.get("vision_max_looks", 3)) - 1]:
+        score, w, sig = scored[i]
+        if score < floor:
+            break               # the eyes only judge moments that would become clips
+        seen = vision.look(path, w.start, w.end, cfg)
+        if seen is None:
+            continue
+        looked += 1
+        if seen["visual"] < low:
+            new = 0.0
+        else:
+            sig.visual = seen["visual"] / 10.0
+            new = float(scorer(w, sig))
+        log(f"eyes: {w.start:.0f}-{w.end:.0f}s visual {seen['visual']:.0f}/10, "
+            f"score {score:.3f} -> {new:.3f}"
+            f"{' (dropped, nothing to watch)' if new == 0.0 else ''}: {seen['screen']}")
+        out[i] = (new, w)
+    return out, looked
 
 
 def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Path, *,
@@ -90,7 +120,8 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
             chat_rate=chat_score(chat_times, offset + w.start, offset + w.end) if chat_times else None,
             llm_model=model if id(w) in llm_set else None,
             weights=cfg["weights"])
-        scored.append((float(scorer(w, sig)), w))
+        scored.append((float(scorer(w, sig)), w, sig))
+    scored, looked = _apply_eyes(path, scored, scorer, cfg, max_clips)
     local_taken = [(a - offset, b - offset) for a, b in taken]
     chosen = pick(scored, max_clips, float(cfg["min_score"]), local_taken)
     if verbose:
@@ -99,7 +130,8 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
                if chosen_by_llm else f"{len(llm_set)} windows rated one by one")
         done("find moments", f"{len(chosen)} picked, best score {best:.3f}, "
              f"text scored by {llm.backend() + ' model ' + model if use_llm else 'heuristic (no LLM)'}"
-             f"{', ' + how if use_llm else ''}")
+             f"{', ' + how if use_llm else ''}"
+             + (f", {looked} looked at by {cfg['vision_model']}" if looked else ""))
 
     out = []
     for score, w in chosen:

@@ -542,3 +542,64 @@ the top 3, so the Kick filter was not seen to pick one. `pytest clipper/tests
   english` it returned one stream per platform (Twitch 40729 viewers, Kick
   9581, YouTube 144) in 54 s. Recording a discovered YouTube stream has not
   been run yet. `pytest clipper/tests -q`: 92 passed.
+
+### Eyes: a vision check before clipping (2026-11-30)
+
+Until now a moment was chosen from the transcript, loudness and chat only.
+Nothing looked at the picture, so talk over a loading screen scored the same
+as talk over a real event.
+
+- `vision.py` takes six evenly spaced frames from a candidate moment, tiles
+  them into one JPEG (3 x 2, each frame 360 px high) and sends it to
+  `vision_model`. The model answers with what is on screen and a 0-10
+  `visual` rating. It gets the picture only, not the transcript.
+- The model runs on the same backend as the text model: Ollama on this
+  machine (`llm_backend: local`) or Venice.
+- A picture rated below `vision_min` (3) is never clipped. Otherwise the
+  rating joins the score with `weights.visual` (0.40).
+- Only candidates already at or above `min_score` are looked at, best first,
+  at most `max_clips + vision_max_looks - 1` per run of `process_media`. A
+  failed look leaves the old score.
+- The log line starts with `eyes:` and gives the rating, the old and new
+  score and what the model saw. The sidecar is unchanged.
+- Venice error 402 (empty balance) now stops LLM calls for the rest of the
+  run with a clear log line, like a rejected key does.
+
+Setup used here: Ollama 0.40.19, `ollama pull qwen3.5:4b` (3.3 GB, vision)
+and `ollama pull llama3.2` (2.0 GB, text). `config.yaml` now has
+`llm_backend: local`, `vision: true`, `vision_model: qwen3.5:4b`,
+`vision_max_looks: 1` and `vision_gpu: false`. The code default is still
+`vision: false`.
+
+`pytest clipper/tests -q`: 114 passed. 21 of them are in
+`tests/test_vision.py`; they use fake Venice and Ollama servers, and one
+builds a real contact sheet with ffmpeg.
+
+What was measured on 2026-11-30 (RTX 3060 Laptop, 6 GB):
+
+- Venice: every call, including the text model `zai-org-glm-5`, returned 402
+  "Insufficient USD or Diem balance". The Venice route for the eyes has only
+  been run against the fake server.
+- `qwen3.5:4b` on the GPU: often failed with "CUDA error: an illegal memory
+  access" while decoding the picture, or gave an empty reply. In one partial
+  run, 15 of 54 clips got an answer. This is why `vision_gpu` is false.
+- With the transcript in the prompt the model described the words, not the
+  picture: it rated a black screen 8. So the transcript is no longer sent.
+- `qwen3.5:4b` on the CPU, picture only: 8 of 8 test videos answered with
+  valid JSON. Four made-up dead screens through `vision.look`: black 0,
+  "Loading..." 0, "STARTING SOON" 0, one frozen real frame 3. Four real clips
+  were rated 5 to 7. A look took 16.2 to 17.0 s on the real clips and 28 to
+  57 s on the dead screens.
+- `gemma4:e4b` (6.6 GB) was tried and removed: it rated most clips 5 and
+  gave errors or empty replies on plain pictures.
+
+Not verified:
+
+- A full run of `process_media` with the local text model and the eyes
+  together, and whether a look of about 17 s keeps up with live segments.
+- The values 3 and 0.40 are guesses. A frozen frame got exactly 3, so it is
+  not dropped.
+
+Limits: candidates still come from speech, so action with nobody talking is
+not found. The eyes rate how watchable the picture is, not whether it is on
+topic.

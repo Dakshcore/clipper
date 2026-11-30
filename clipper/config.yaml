@@ -70,7 +70,7 @@ language: null            # null = detect
 # (window, signals) and returns a score 0..1. Point it at your own function
 # to swap the model. See README.md.
 scorer: clipper.scoring:score_window
-llm_backend: venice       # local  = Ollama on this machine, no API key
+llm_backend: local        # local  = Ollama on this machine, no API key
                           # claude = Claude API (needs ANTHROPIC_API_KEY)
                           # venice = Venice API (needs VENICE_API_KEY)
                           # none   = built-in text heuristic only
@@ -87,3 +87,16 @@ weights:
   text: 0.55              # LLM hook/standalone rating (or heuristic fallback)
   loudness: 0.25
   chat: 0.20              # ignored when chat is not readable
+  visual: 0.40            # what the vision model saw; only counts for moments it looked at
+
+# Eyes: before a moment becomes a clip, six frames from it go to a vision model,
+# which says what is on screen and rates it 0-10. It gets the picture only.
+vision: true              # true = look at the best candidates before clipping
+vision_model: qwen3.5:4b  # must accept images: an Ollama model when llm_backend is
+                          # local, a Venice model when it is venice
+vision_min: 3             # a picture rated below this is never clipped (loading
+                          # screens, menus, "be right back", nobody there)
+vision_max_looks: 1       # frames are checked for at most this many candidates
+                          # per clip wanted, best first, to bound the cost
+vision_gpu: false         # false = the vision model runs on the CPU. On this machine
+                          # (RTX 3060 6 GB, Ollama 0.40.19) it crashed on the GPU.

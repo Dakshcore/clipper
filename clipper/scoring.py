@@ -28,6 +28,7 @@ class Signals:
     loudness: float = 0.0            # 0..1 loudness spike in the window
     chat_rate: float = None          # 0..1 chat spike, None if chat not readable
     llm_model: str = None            # model id for llm.rate, None to skip the LLM
+    visual: float = None             # 0..1 from the vision model, None if not looked at
     weights: dict = field(default_factory=lambda: {"text": 0.55, "loudness": 0.25, "chat": 0.20})
 
 
@@ -64,6 +65,8 @@ def score_window(window, signals: Signals) -> float:
     parts = [(w.get("text", 0.0), text), (w.get("loudness", 0.0), signals.loudness)]
     if signals.chat_rate is not None:
         parts.append((w.get("chat", 0.0), signals.chat_rate))
+    if signals.visual is not None:
+        parts.append((w.get("visual", 0.0), signals.visual))
     total = sum(p[0] for p in parts)
     if total <= 0:
         return 0.0

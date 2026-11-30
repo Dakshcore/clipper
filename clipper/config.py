@@ -40,7 +40,12 @@ DEFAULTS = {
     "venice_model": "zai-org-glm-5",
     "llm_pick_moments": True,
     "llm_max_candidates": 8,
-    "weights": {"text": 0.55, "loudness": 0.25, "chat": 0.20},
+    "weights": {"text": 0.55, "loudness": 0.25, "chat": 0.20, "visual": 0.40},
+    "vision": False,
+    "vision_model": "qwen3.5:4b",
+    "vision_min": 3,
+    "vision_max_looks": 3,
+    "vision_gpu": False,
 }
 
 
