@@ -18,6 +18,8 @@ DEFAULTS = {
     "overlap_fraction": 0.5,
     "max_uploads_per_day": 5,
     "min_gap_minutes": 60,
+    "publish_at": None,
+    "daily_best": 10,
     "retry_failed": False,
     "poll_seconds": 30,
     "youtube": {"api_daily_upload_limit": 100, "category_id": "22",
@@ -47,8 +49,28 @@ def load_config(path=None) -> dict:
         raise ValueError(f"privacy_status must be one of {PRIVACY}")
     if cfg["dry_run"] is not True and cfg["dry_run"] is not False:
         raise ValueError("dry_run must be true or false")
+    if cfg["publish_at"] is not None:
+        publish_minute(cfg)   # raises on a bad value
+        best = cfg["daily_best"]
+        if isinstance(best, bool) or not isinstance(best, int) or best < 1:
+            raise ValueError("daily_best must be a whole number, 1 or more")
     cfg["clips_dir"] = (ROOT / cfg["clips_dir"]).resolve()
     return cfg
+
+
+def publish_minute(cfg: dict):
+    """`publish_at` ("HH:MM", this computer's clock) as minutes after midnight,
+    or None when clips are published as soon as they are ready."""
+    at = cfg.get("publish_at")
+    if at is None:
+        return None
+    try:
+        h, m = (int(x) for x in str(at).split(":"))
+    except ValueError:
+        h = m = -1
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError('publish_at must be a quoted time like "21:00", or left out')
+    return h * 60 + m
 
 
 def daily_cap(cfg: dict, dest: str) -> int:

@@ -303,3 +303,104 @@ def test_a_held_clip_is_never_uploaded(tmp_path):
         publisher(tmp_path, adapter, clock).run_once()
     assert adapter.uploaded == ["youtube_test_000001_abc123"]
     assert State(tmp_path / "state.json").get(held, "youtube")["held"] is True
+
+
+def scored_clips(folder, scores):
+    make_clips(folder, len(scores))
+    for i, score in enumerate(scores):
+        j = folder / f"youtube_test_{i:06d}_abc123.json"
+        meta = json.loads(j.read_text())
+        meta["score"] = score
+        j.write_text(json.dumps(meta))
+
+
+def local(hour, minute=0, day=17):
+    from datetime import datetime
+    return datetime(2026, 11, day, hour, minute).timestamp()   # this computer's clock
+
+
+def test_only_the_days_best_go_out_and_only_at_publish_time(tmp_path):
+    (tmp_path / "out").mkdir()
+    scores = [0.60 + i / 100 for i in range(13)]    # clip 12 is the best
+    scored_clips(tmp_path / "out", scores)
+    adapter, clock = FakeAdapter(), [local(20, 59)]
+    over = dict(publish_at="21:00", daily_best=10, max_uploads_per_day=100)
+
+    s = publisher(tmp_path, adapter, clock, **over).run_once()
+    assert s["uploaded"] == 0 and s["waiting"] == 13 and adapter.uploaded == []
+
+    clock[0] = local(21, 0)
+    s = publisher(tmp_path, adapter, clock, **over).run_once()
+    assert s["uploaded"] == 10
+    assert adapter.uploaded == [f"youtube_test_{i:06d}_abc123" for i in range(12, 2, -1)]
+
+    # the three that lost are never uploaded, not the next day either
+    clock[0] = local(21, 5, day=18)
+    s = publisher(tmp_path, adapter, clock, **over).run_once()
+    assert s["uploaded"] == 0 and len(adapter.uploaded) == 10
+    st = State(tmp_path / "state.json")
+    assert st.get("youtube_test_000000_abc123", "youtube")["passed_over"] is True
+
+
+def test_a_clip_made_after_the_batch_waits_for_the_next_day(tmp_path):
+    (tmp_path / "out").mkdir()
+    scored_clips(tmp_path / "out", [0.9, 0.8])
+    late = tmp_path / "out" / "youtube_test_000001_abc123.json"
+    held_back = late.read_text()
+    late.unlink()                                   # only clip 0 exists at 21:00
+    adapter, clock = FakeAdapter(), [local(21, 0)]
+    over = dict(publish_at="21:00", daily_best=10)
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 1
+
+    late.write_text(held_back)                      # clip 1 turns up at 22:00
+    clock[0] = local(22, 0)
+    s = publisher(tmp_path, adapter, clock, **over).run_once()
+    assert s["uploaded"] == 0 and s["waiting"] == 1
+    clock[0] = local(12, 0, day=18)
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 0
+    clock[0] = local(21, 0, day=18)
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 1
+
+
+def test_an_unfinished_batch_carries_on_after_a_restart(tmp_path):
+    (tmp_path / "out").mkdir()
+    scored_clips(tmp_path / "out", [0.9, 0.8, 0.7, 0.6])
+    adapter, clock = FakeAdapter(), [local(21, 0)]
+    over = dict(publish_at="21:00", daily_best=3, min_gap_minutes=60)
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 1   # gap stops the rest
+    clock[0] = local(1, 0, day=18)                  # after midnight, before 21:00
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 1
+    clock[0] = local(2, 0, day=18)
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 1
+    clock[0] = local(3, 0, day=18)
+    assert publisher(tmp_path, adapter, clock, **over).run_once()["uploaded"] == 0
+    assert adapter.uploaded == [f"youtube_test_{i:06d}_abc123" for i in (0, 1, 2)]
+
+
+def test_dry_run_batch_saves_nothing(tmp_path):
+    (tmp_path / "out").mkdir()
+    scored_clips(tmp_path / "out", [0.9, 0.8, 0.7])
+    adapter, clock = FakeAdapter(), [local(21, 0)]
+    s = publisher(tmp_path, adapter, clock, publish_at="21:00", daily_best=2,
+                  dry_run=True).run_once()
+    assert s["would_upload"] == 2 and adapter.uploaded == []
+    st = State(tmp_path / "state.json")
+    assert "batches" not in st.data
+    assert not (st.get("youtube_test_000002_abc123", "youtube") or {}).get("passed_over")
+
+
+def test_without_publish_at_nothing_changes(tmp_path):
+    (tmp_path / "out").mkdir()
+    make_clips(tmp_path / "out", 3)
+    adapter = FakeAdapter()
+    assert publisher(tmp_path, adapter, [local(9, 0)]).run_once()["uploaded"] == 3
+
+
+def test_publish_at_must_be_a_time(tmp_path):
+    from publisher.config import load_config
+    f = tmp_path / "config.yaml"
+    f.write_text('publish_at: "25:00"\n')
+    with pytest.raises(ValueError):
+        load_config(f)
+    f.write_text('publish_at: "21:30"\ndaily_best: 10\n')
+    assert load_config(f)["publish_at"] == "21:30"

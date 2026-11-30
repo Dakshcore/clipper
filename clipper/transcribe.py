@@ -56,9 +56,7 @@ def _run(path, cfg) -> list:
     return words
 
 
-def transcribe(path, cfg: dict) -> list:
-    """Return [{'word', 'start', 'end'}] for the whole file."""
-    global _model
+def _ensure(cfg: dict) -> None:
     if _model is None:
         want = cfg.get("whisper_device", "auto")
         if want in ("auto", "cuda"):
@@ -70,6 +68,17 @@ def transcribe(path, cfg: dict) -> list:
                 _load(cfg, "cpu")
         else:
             _load(cfg, "cpu")
+
+
+def spoken_language(samples, cfg: dict) -> str:
+    """The language Whisper hears in 16 kHz mono float32 audio, e.g. "en"."""
+    _ensure(cfg)
+    return str(_model.detect_language(samples)[0])
+
+
+def transcribe(path, cfg: dict) -> list:
+    """Return [{'word', 'start', 'end'}] for the whole file."""
+    _ensure(cfg)
     try:
         return _run(path, cfg)
     except RuntimeError as e:

@@ -36,7 +36,9 @@ def is_starved(closed: int, elapsed: float, segment_seconds: float) -> bool:
 
 
 def _key(url: str) -> str:
-    return norm_url(url).lower()
+    url = norm_url(url)
+    # YouTube channel ids are case sensitive: lowercasing one gives a dead link.
+    return url if "youtube.com/channel/" in url.lower() else url.lower()
 
 
 def plan_changes(watching: set, top: list, fixed: set, unread: set = ()):

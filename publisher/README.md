@@ -34,6 +34,8 @@ Setup from scratch: `python -m venv publisher/.venv`, then
 | `min_score` | `0.5` | Clips below this are marked `skipped`. |
 | `max_uploads_per_day` | `5` | Daily cap, counted per Pacific-time day. |
 | `min_gap_minutes` | `60` | Minimum time between two uploads. |
+| `publish_at` | not set | `"HH:MM"` on this computer's clock. When set, uploads happen once a day at that time. See "End-of-day batch". |
+| `daily_best` | `10` | How many clips the daily batch takes. Only used with `publish_at`. |
 | `retry_failed` | `false` | Failed uploads stay failed until you set this. |
 | `youtube.api_daily_upload_limit` | `100` | The cap can never exceed this. |
 | `skip_overlapping` | `true` | Upload each moment once. See below. |
@@ -46,6 +48,29 @@ never matched. A clip already uploaded (or left failed) always wins. Among
 waiting clips the higher score wins, then the older one. The loser is marked
 `skipped` with reason `same moment as <clip_id>`. Times are not compared,
 because live sessions restart their clock.
+
+## End-of-day batch (`publish_at`, added 2026-11-30)
+
+With `publish_at` set, nothing uploads before that time. On the first pass at
+or after it, the waiting clips (not uploaded, not failed, at or above
+`min_score`, not a repeat of another moment) are ranked by score. The best
+`daily_best` become the day's batch and upload under the usual rules
+(`max_uploads_per_day`, `min_gap_minutes`). Every other waiting clip is marked
+`skipped` with `passed_over: true` and is never uploaded. To bring one back,
+delete its entry from `state.json`.
+
+- The batch is saved in `state.json` under `batches`, so a restart carries on
+  with the same clips. A batch that is not finished by midnight keeps going.
+- A clip that turns up after the batch was picked waits for the next day.
+- If no clip is waiting at `publish_at`, the batch is picked on the first later
+  pass that finds one.
+- The publisher has to be running (`run`) at or after `publish_at` that day.
+  If it was off all evening, that day's clips compete in the next day's batch.
+- The first batch after turning this on also ranks the whole backlog.
+- Dry runs print the batch and save nothing.
+
+Checked by tests (`pytest publisher/tests -q`: 30 passed) and by one dry run
+against the real clips. No real batch upload has been run yet.
 
 Quota facts, from Google's YouTube Data API "Quota Calculator" page (last
 updated 2026-11-12): `videos.insert` has its own quota bucket with a default

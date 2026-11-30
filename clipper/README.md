@@ -526,3 +526,19 @@ Kick, English. A live lookup returned 3 English Twitch streams; with no
 language the top 10 held other languages too. No English Kick stream was in
 the top 3, so the Kick filter was not seen to pick one. `pytest clipper/tests
 -q`: 91 passed.
+
+### YouTube in discovery, one stream per platform (2026-11-21)
+
+- `discover_platforms` can list `youtube`. It needs no key: yt-dlp runs a
+  YouTube search for live streams sorted by viewers, and the `youtube` entry
+  of `discover_category` is the search phrase, not a category.
+- YouTube gives no language for a live stream. When `discover_language` is
+  set, the clipper listens to 20 s of each candidate and asks Whisper for the
+  language, for at most 6 streams per scan. One stream was heard as `en` in
+  one check and `pt` in the next, so this is not exact.
+- `discover_per_platform: 1` takes at most one stream from each platform.
+- Live lookup with the phrase `GTA 6`: all 6 streams checked were heard as
+  pt, id, hi or vi, none English, and the scan took 207 s. With `GTA 6
+  english` it returned one stream per platform (Twitch 40729 viewers, Kick
+  9581, YouTube 144) in 54 s. Recording a discovered YouTube stream has not
+  been run yet. `pytest clipper/tests -q`: 92 passed.

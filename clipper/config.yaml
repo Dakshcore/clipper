@@ -20,11 +20,12 @@ segment_seconds: 60       # length of each rolling raw segment
 # clips them. Channels found this way are NOT checked for permission. Clipping
 # and re-uploading someone else's stream is the owner's call and risk.
 # Needs TWITCH_CLIENT_ID/SECRET and/or KICK_CLIENT_ID/SECRET in clipper/.env.
-discover_category: {twitch: Grand Theft Auto VI, kick: Grand Theft Auto VI (GTA)}   # null = discovery off.
+discover_category: {twitch: Grand Theft Auto VI, kick: Grand Theft Auto VI (GTA), youtube: GTA 6 english}   # null = discovery off.
                           # Or one name per platform:
                           #   discover_category: {twitch: Just Chatting, kick: Just Chatting}
 discover_language: en     # only streams tagged with this language; null = any
-discover_platforms: [twitch, kick]
+discover_platforms: [twitch, kick, youtube]   # youtube: the category is a search phrase
+discover_per_platform: 1  # at most this many streams from each platform; null = no limit
 discover_top: 3           # how many streams to watch, biggest first, both platforms together
 discover_rescan_minutes: 30   # how often the list is rebuilt; streams that
                           # dropped out are stopped, new ones are started

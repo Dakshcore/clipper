@@ -5,7 +5,7 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from zoneinfo import ZoneInfo
 
-from .config import daily_cap
+from .config import daily_cap, publish_minute
 from .queue import scan
 from .state import State
 
@@ -105,8 +105,8 @@ class Publisher:
             return True
         if entry["status"] == "failed":
             return not self.cfg["retry_failed"] or entry.get("error") == INTERRUPTED
-        if entry["status"] == "skipped" and entry.get("held"):
-            return True    # the owner held this clip back; never upload it
+        if entry["status"] == "skipped" and (entry.get("held") or entry.get("passed_over")):
+            return True    # held by the owner, or not in its day's best; never upload it
         return False
 
     def last_upload(self, dest: str) -> float:
@@ -137,6 +137,40 @@ class Publisher:
                 kept.append(clip)
         return dup
 
+    def daily_batch(self, clips: list, dest: str, dup: dict, dry: bool):
+        """With `publish_at` set, uploads happen once a day: at that time the
+        `daily_best` best-scoring waiting clips become the day's batch and
+        every other waiting clip is passed over for good. Returns the ids
+        that may upload now, or None when `publish_at` is off."""
+        minute = publish_minute(self.cfg)
+        if minute is None:
+            return None
+        batch = self.state.data.get("batches", {}).get(dest) or {"day": "", "clips": []}
+        local = datetime.fromtimestamp(self.now())
+        today = local.strftime("%Y-%m-%d")
+        if batch["day"] == today or local.hour * 60 + local.minute < minute:
+            return set(batch["clips"])   # an unfinished batch keeps going
+        ranked = [c for c in sorted(clips, key=lambda c: -c.meta["score"])
+                  if not self.settled(self.state.get(c.clip_id, dest))
+                  and c.meta["score"] >= float(self.cfg["min_score"])
+                  and c.clip_id not in dup]
+        if not ranked:
+            return set(batch["clips"])   # nothing yet; pick when a clip turns up
+        n = int(self.cfg["daily_best"])
+        best = [c.clip_id for c in ranked[:n]]
+        for c in ranked[n:]:
+            self.out(f"[{dest}] passed over {c.clip_id}: not in the best {n} of {today}")
+            if not dry:
+                self.state.set(c.clip_id, dest, "skipped", passed_over=True,
+                               reason=f"not in the best {n} of {today}")
+        if dry:
+            # nothing is saved, so still leave out the clips this pass passed over
+            self._dry_passed = {c.clip_id for c in ranked[n:]}
+        else:
+            self.state.data.setdefault("batches", {})[dest] = {"day": today, "clips": best}
+            self.state.save()
+        return set(best)
+
     def run_once(self) -> dict:
         cfg, dry = self.cfg, bool(self.cfg["dry_run"])
         clips, problems = scan(cfg["clips_dir"])
@@ -149,11 +183,13 @@ class Publisher:
             last = self.last_upload(dest)
             gap = float(cfg["min_gap_minutes"]) * 60
             dup = self.duplicates(clips, dest)
+            self._dry_passed = set()
+            batch = self.daily_batch(clips, dest, dup, dry)
             # best score first; equal scores keep oldest first
             for clip in sorted(clips, key=lambda c: -c.meta["score"]):
                 entry = self.state.get(clip.clip_id, dest)
                 status = entry["status"] if entry else None
-                if self.settled(entry):
+                if self.settled(entry) or clip.clip_id in self._dry_passed:
                     continue
                 if clip.meta["score"] < float(cfg["min_score"]):
                     if status != "skipped":
@@ -172,6 +208,11 @@ class Publisher:
                     continue
                 if status != "pending":
                     self.state.set(clip.clip_id, dest, "pending")
+                if batch is not None and clip.clip_id not in batch:
+                    summary["waiting"] += 1
+                    self.out(f"[{dest}] waiting {clip.clip_id}: "
+                             f"the best {cfg['daily_best']} go out at {cfg['publish_at']}")
+                    continue
                 if used >= cap:
                     summary["waiting"] += 1
                     self.out(f"[{dest}] waiting {clip.clip_id}: daily cap reached ({used}/{cap})")

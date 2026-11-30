@@ -482,3 +482,32 @@ def test_language_is_sent_and_other_languages_are_dropped(monkeypatch):
     cfg["discover_language"] = None
     assert len(discover.top_streams(cfg, 0)) == 3 and "language" not in urls[-1]
     discover._categories.clear()
+
+
+def test_one_stream_per_platform_and_youtube_language(monkeypatch):
+    monkeypatch.setattr(discover, "log", lambda *_: None)
+    monkeypatch.setattr(discover, "_creds", lambda p: ("id", "secret"))
+    monkeypatch.setitem(discover.FINDERS, "twitch", lambda c, n, now, language="": [
+        ("https://www.twitch.tv/a", 900), ("https://www.twitch.tv/b", 800)][:n])
+    monkeypatch.setitem(discover.FINDERS, "kick", lambda c, n, now, language="": [
+        ("https://kick.com/c", 50), ("https://kick.com/d", 40)][:n])
+    monkeypatch.setattr(discover, "_yt_live", lambda q: [
+        {"id": "v1", "channel_id": "UC1", "viewers": 5000, "audio_url": "u"},
+        {"id": "v2", "channel_id": "UC2", "viewers": 300, "audio_url": "u"},
+        {"id": "v3", "channel_id": "UC3", "viewers": 200, "audio_url": "u"}])
+    monkeypatch.setattr(discover, "_yt_language", lambda r: {"v1": "id", "v2": "en", "v3": "en"}[r["id"]])
+    cfg = {"discover_category": "X", "discover_top": 3, "discover_per_platform": 1,
+           "discover_platforms": ["twitch", "kick", "youtube"], "discover_language": "en"}
+    assert discover.top_streams(cfg, 0) == [
+        ("https://www.twitch.tv/a", 900), ("https://www.youtube.com/channel/UC2", 300),
+        ("https://kick.com/c", 50)]
+    cfg["discover_per_platform"] = None      # no limit: biggest three overall
+    assert [u for u, _ in discover.top_streams(cfg, 0)] == [
+        "https://www.twitch.tv/a", "https://www.twitch.tv/b", "https://www.youtube.com/channel/UC2"]
+
+
+def test_youtube_channel_id_keeps_its_case():
+    yt = "https://www.youtube.com/channel/UCx6F-rETGiz7xf_vkMmX2yQ"
+    add, drop = watch.plan_changes(set(), [yt, "https://www.twitch.tv/Sam"], set())
+    assert add == [yt, "https://www.twitch.tv/sam"] and drop == []
+    assert watch.plan_changes({yt}, [yt], set()) == ([], [])     # a rescan does not restart it

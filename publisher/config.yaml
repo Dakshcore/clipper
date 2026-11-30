@@ -13,6 +13,9 @@ overlap_fraction: 0.5         # "same moment" = this share of the shorter clip's
                               # words is one shared run (same source only)
 max_uploads_per_day: 5        # your own cap; never more than api_daily_upload_limit
 min_gap_minutes: 60           # minimum time between two uploads
+publish_at: "21:00"           # once a day at this time (this computer's clock) the best
+daily_best: 10                # `daily_best` waiting clips are uploaded; the rest are
+                              # dropped for good. Remove publish_at to upload as clips arrive.
 retry_failed: false           # failed uploads are left for you to check
 
 poll_seconds: 30              # how often `run` looks for new clips
@@ -23,6 +26,6 @@ youtube:
   # "Quota Calculator" docs page, last updated 2026-11-12). Lower this if
   # your project's upload quota is lower.
   api_daily_upload_limit: 100
-  category_id: "22"           # People & Blogs
+  category_id: "24"           # Entertainment (stream clips in general)
   made_for_kids: false
   notify_subscribers: false

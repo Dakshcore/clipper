@@ -19,6 +19,7 @@ DEFAULTS = {
     "raw_max_gb": 20,
     "discover_skip_simulcast": True,
     "discover_language": None,
+    "discover_per_platform": None,
     "min_clip_seconds": 15,
     "max_clip_seconds": 60,
     "max_clips_per_video": 3,
