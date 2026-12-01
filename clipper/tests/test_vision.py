@@ -6,7 +6,9 @@ import subprocess
 
 import pytest
 
-from clipper import llm, pipeline, vision
+import numpy as np
+
+from clipper import llm, pipeline, signals, vision
 from clipper.moments import Window
 from clipper.scoring import Signals, score_window
 from clipper.tests.test_picks import FakeReply
@@ -22,6 +24,13 @@ def fresh(monkeypatch):
     monkeypatch.setattr(llm, "_disabled", False)
     monkeypatch.setenv("VENICE_API_KEY", "test-key")
     monkeypatch.setattr(llm, "rate", lambda text, model: None)
+
+
+def reply(screen="x", **flags):
+    """A model reply: every question answered false unless given."""
+    return json.dumps({"screen": screen, "dead": False, "game": False,
+                       "event": False, "reaction": False, "clear": False,
+                       "opens": False, "payoff": False, **flags})
 
 
 def venice(monkeypatch, content):
@@ -69,32 +78,48 @@ def test_a_good_picture_raises_and_a_dull_one_lowers():
 
 def test_look_sends_the_picture_and_parses_the_reply(monkeypatch):
     monkeypatch.setattr(vision, "contact_sheet", lambda p, s, e: b"JPEGDATA")
-    calls = venice(monkeypatch, 'Sure. {"screen": "a car  crash\\n on a bridge", "visual": 8}')
+    calls = venice(monkeypatch, "Sure. " + reply("a car  crash\n on a bridge",
+                                                 game=True, event=True))
     seen = vision.look("x.mp4", 10.0, 40.0, CFG)
-    assert seen == {"visual": 8.0, "screen": "a car crash on a bridge"}
+    assert seen == {"visual": 7.0, "screen": "a car crash on a bridge", "dead": False,
+                    "game": True, "event": True, "reaction": False,
+                    "clear": False, "opens": False, "payoff": False}
     assert calls[0]["model"] == "eyes-model"
     parts = calls[0]["messages"][1]["content"]
     assert parts[0] == {"type": "text", "text": "Rate this picture."}
     assert parts[1]["image_url"]["url"] == "data:image/jpeg;base64,SlBFR0RBVEE="
 
 
-def test_look_clamps_the_number(monkeypatch):
-    monkeypatch.setattr(vision, "contact_sheet", lambda p, s, e: b"J")
-    venice(monkeypatch, '{"screen": "x", "visual": 42}')
-    assert vision.look("x.mp4", 0, 30, CFG)["visual"] == 10.0
+def test_the_rating_is_worked_out_from_the_answers():
+    assert vision.rating({"dead": True, "game": True, "event": True}) == 0.0
+    assert vision.rating({}) == vision.BASE
+    assert vision.rating({"game": True, "event": True, "reaction": True}) == 8.5
+    assert vision.rating({"game": True, "event": True, "topic": False}) == vision.OFF_TOPIC
+    assert vision.OFF_TOPIC < CFG["vision_min"] <= vision.BASE
 
 
-@pytest.mark.parametrize("reply", ["no json here", '{"screen": "x"}',
-                                   '{"visual": "high"}', '{"visual": NaN}', ""])
-def test_look_gives_none_on_a_bad_reply(monkeypatch, reply):
+def test_the_topic_is_only_asked_when_set(monkeypatch):
     monkeypatch.setattr(vision, "contact_sheet", lambda p, s, e: b"J")
-    venice(monkeypatch, reply)
+    calls = venice(monkeypatch, reply(game=True, topic=False))
+    assert "topic" not in vision.look("x.mp4", 0, 30, CFG)
+    assert "topic:" not in calls[0]["messages"][0]["content"]
+    seen = vision.look("x.mp4", 0, 30, {**CFG, "vision_topic": "GTA 6"})
+    assert seen["topic"] is False and seen["visual"] == vision.OFF_TOPIC
+    assert "the picture shows GTA 6 itself" in calls[1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("bad", ["no json here", '{"screen": "x"}', "",
+                                 '{"screen": "x", "dead": "no", "game": false, '
+                                 '"event": false, "reaction": false}'])
+def test_look_gives_none_on_a_bad_reply(monkeypatch, bad):
+    monkeypatch.setattr(vision, "contact_sheet", lambda p, s, e: b"J")
+    venice(monkeypatch, bad)
     assert vision.look("x.mp4", 0, 30, CFG) is None
 
 
 def test_look_gives_none_without_frames(monkeypatch):
     monkeypatch.setattr(vision, "contact_sheet", lambda p, s, e: None)
-    calls = venice(monkeypatch, '{"screen": "x", "visual": 8}')
+    calls = venice(monkeypatch, reply(event=True))
     assert vision.look("x.mp4", 0, 30, CFG) is None
     assert calls == []
 
@@ -193,7 +218,7 @@ def test_contact_sheet_makes_one_tiled_jpeg(tmp_path):
     out.write_bytes(sheet)
     size = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height",
                            "-of", "csv=p=0", str(out)], capture_output=True, text=True)
-    assert size.stdout.strip() == f"{640 * vision.COLS},{360 * vision.ROWS}"
+    assert size.stdout.strip() == f"{384 * vision.COLS},{216 * vision.ROWS}"
     assert vision.contact_sheet(tmp_path / "missing.mp4", 0.0, 5.0) is None
 
 
@@ -222,21 +247,23 @@ def ollama(monkeypatch, content, models=("eyes-model",), fail_think=False):
 
 
 def test_local_look_sends_the_picture_to_ollama(monkeypatch):
-    calls = ollama(monkeypatch, '{"screen": "a boss fight", "visual": 7}')
+    calls = ollama(monkeypatch, reply("a boss fight", game=True, event=True))
     assert vision.enabled(CFG)
-    assert vision.look("x.mp4", 0, 30, CFG) == {"visual": 7.0, "screen": "a boss fight"}
+    seen = vision.look("x.mp4", 0, 30, CFG)
+    assert seen["visual"] == 7.0 and seen["screen"] == "a boss fight"
     user = calls[0]["messages"][1]
     assert calls[0]["model"] == "eyes-model" and calls[0]["think"] is False
     assert user["images"] == ["SlBFR0RBVEE="] and "transcript" not in user["content"]
     assert calls[0]["options"]["num_gpu"] == 0
     vision.look("x.mp4", 0, 30, {**CFG, "vision_gpu": True})
     assert "num_gpu" not in calls[1]["options"]
-    assert calls[0]["format"]["required"] == ["screen", "visual"]
+    assert calls[0]["format"]["required"] == [
+        "screen", "dead", "game", "event", "reaction", "clear", "opens", "payoff"]
 
 
 def test_local_look_retries_a_model_without_thinking_mode(monkeypatch):
-    calls = ollama(monkeypatch, '{"screen": "x", "visual": 4}', fail_think=True)
-    assert vision.look("x.mp4", 0, 30, CFG)["visual"] == 4.0
+    calls = ollama(monkeypatch, reply(game=True), fail_think=True)
+    assert vision.look("x.mp4", 0, 30, CFG)["visual"] == 4.5
     assert len(calls) == 2 and "think" not in calls[1]
     vision.look("x.mp4", 0, 30, CFG)
     assert len(calls) == 3
@@ -246,3 +273,147 @@ def test_local_eyes_are_off_when_ollama_lacks_the_model(monkeypatch):
     ollama(monkeypatch, "{}", models=("llama3.2:latest",))
     assert not vision.enabled(CFG)
     assert vision.enabled({**CFG, "vision_model": "llama3.2"})
+
+
+# ---- cheap picture checks (no model)
+
+def frames_of(kind, seconds=30):
+    n = seconds * signals.FPS
+    rng = np.random.default_rng(0)
+    if kind == "black":
+        return np.zeros((n, signals.GH, signals.GW), dtype=np.uint8)
+    if kind == "frozen":
+        return np.tile(rng.integers(0, 255, (1, signals.GH, signals.GW), dtype=np.uint8), (n, 1, 1))
+    return rng.integers(0, 255, (n, signals.GH, signals.GW), dtype=np.uint8)
+
+
+def test_black_and_frozen_pictures_are_found_without_a_model():
+    assert signals.dead_picture(frames_of("black")) == "black"
+    assert signals.dead_picture(frames_of("frozen")) == "frozen"
+    assert signals.dead_picture(frames_of("moving")) is None
+    mixed = np.concatenate([frames_of("moving", 30), frames_of("frozen", 30)])
+    assert signals.dead_picture(mixed, 0, 30) is None
+    assert signals.dead_picture(mixed, 30, 60) == "frozen"
+    assert signals.dead_picture(mixed, 0, 60) is None      # half of it moves
+
+
+def test_a_dead_picture_is_dropped_before_the_model_is_asked(monkeypatch):
+    asked = looks(monkeypatch, {0.0: {"visual": 8.0, "screen": "x"}})
+    scored = [cand(0.9, 0.0)]
+    out, n = pipeline._apply_eyes("x.mp4", scored, scorer, CFG, 1, frames_of("black"))
+    assert out[0][0] == 0.0 and asked == [] and n == 0
+
+
+def test_motion_score_is_a_spike_against_the_file():
+    motion = np.array([1.0] * 50 + [30.0] * 10, dtype=np.float32)
+    assert signals.motion_score(motion, 50, 60) == 1.0
+    assert signals.motion_score(motion, 0, 20) == 0.0
+    assert signals.motion_score(np.full(60, 30.0, dtype=np.float32), 10, 30) == 0.0
+
+
+ACT = {"min_clip_seconds": 15, "max_clip_seconds": 60}
+
+
+def test_action_windows_are_found_where_nobody_talks():
+    db = np.array([-40.0] * 80 + [-15.0] * 20 + [-40.0] * 20, dtype=np.float32)
+    motion = np.array([1.0] * 80 + [40.0] * 20 + [1.0] * 20, dtype=np.float32)
+    quiet = pipeline.action_windows([], db, motion, ACT)
+    assert quiet and quiet[0].action and quiet[0].text == ""
+    assert quiet[0].start <= 85 and quiet[0].end >= 95
+    assert all(a.end <= b.start or b.end <= a.start for a in quiet for b in quiet if a is not b)
+    words = [{"word": "hi", "start": float(t), "end": t + 0.9} for t in range(120)]
+    assert pipeline.action_windows(words, db, motion, ACT) == []
+
+
+def act(start=0.0):
+    w = Window(start, start + 20.0, "", [], action=True)
+    sig = Signals(loudness=1.0, motion=1.0, weights={**WEIGHTS, "motion": 0.25})
+    return (score_window(w, sig), w, sig)
+
+
+def test_an_action_window_is_scored_without_text():
+    assert act()[0] == 1.0
+    w = Window(0.0, 20.0, "", [], action=True)
+    assert score_window(w, Signals(loudness=0.0, motion=0.0, weights=WEIGHTS)) == 0.0
+
+
+def test_an_action_window_needs_the_eyes_to_see_an_event(monkeypatch):
+    looks(monkeypatch, {0.0: {"visual": 7.0, "screen": "a car crash", "event": True}})
+    scored = [act()]
+    out, n = pipeline._apply_eyes("x.mp4", scored, scorer, CFG, 1)
+    assert n == 1 and out[0][0] > CFG["min_score"] and scored[0][1].note == "a car crash"
+    looks(monkeypatch, {0.0: {"visual": 4.5, "screen": "driving", "event": False}})
+    assert pipeline._apply_eyes("x.mp4", [act()], scorer, CFG, 1)[0][0][0] == 0.0
+    looks(monkeypatch, {})                                   # the look failed
+    assert pipeline._apply_eyes("x.mp4", [act()], scorer, CFG, 1)[0][0][0] == 0.0
+    off = {**CFG, "vision": False}
+    assert pipeline._apply_eyes("x.mp4", [act()], scorer, off, 1)[0][0][0] == 0.0
+
+
+def test_a_dropped_moment_takes_the_overlapping_ones_with_it(monkeypatch):
+    asked = looks(monkeypatch, {0.0: {"visual": 1.0, "screen": "loading screen"}})
+    scored = [cand(0.9, 0.0), cand(0.85, 10.0), cand(0.8, 100.0)]
+    out, n = pipeline._apply_eyes("x.mp4", scored, scorer, {**CFG, "vision_max_looks": 1}, 1)
+    assert asked == [0.0] and n == 1
+    assert out[0][0] == 0.0 and out[1][0] == 0.0          # 10-40 s is mostly 0-30 s
+    assert out[2][0] == scored[2][0]                      # 100-130 s is another picture
+
+
+# ---------- learned from the most viewed Shorts ----------
+
+def test_quality_answers_add_to_the_rating():
+    assert vision.rating({"clear": True, "opens": True, "payoff": True}) == 5.0
+    assert vision.rating({"game": True, "event": True, "payoff": True}) == 7.5
+    assert vision.rating({"game": True, "opens": True}) == 5.5
+    assert vision.rating({k: True for k in vision.POINTS}) == 10.0
+    assert vision.rating({"dead": True, "clear": True, "payoff": True}) == 0.0
+
+
+def test_the_quality_questions_are_in_the_prompt():
+    system, schema, keys = vision._prompt({"vision_topic": None})
+    for k in vision.QUALITY:
+        assert k in keys and f"{k}:" in system and schema["properties"][k] == {"type": "boolean"}
+
+
+def test_action_window_starts_just_before_the_biggest_movement():
+    db = np.array([-40.0] * 80 + [-15.0] * 20 + [-40.0] * 20, dtype=np.float32)
+    motion = np.array([1.0] * 88 + [60.0] + [40.0] * 11 + [1.0] * 20, dtype=np.float32)
+    w = pipeline.action_windows([], db, motion, {**ACT, "hook_seconds": 2})[0]
+    assert (w.start, w.end) == (86.0, 106.0)
+    late = np.array([1.0] * 118 + [60.0, 1.0], dtype=np.float32)
+    w = pipeline.action_windows([], np.full(120, -15.0, dtype=np.float32) * (late > 5) - 40 * (late <= 5),
+                                late, {**ACT, "hook_seconds": 2})
+    assert all(x.end <= 120 and x.duration == 20 for x in w)
+
+
+def test_clip_lengths_aim_for_the_targets():
+    from clipper.moments import candidate_windows
+    words = [{"word": "word.", "start": float(t), "end": t + 0.8} for t in range(70)]
+    got = {round(w.duration) for w in candidate_windows(words, 15, 60, [20, 29, 45]) if w.start == 0}
+    assert got == {20, 29, 45}
+    old = {round(w.duration) for w in candidate_windows(words, 15, 60) if w.start == 0}
+    assert old == {20, 38, 55}
+
+
+def test_punch_ins_land_on_sentence_starts():
+    from clipper import edit
+    words = [{"word": "a.", "start": float(t), "end": t + 0.8} for t in range(12)]
+    assert edit.punch_times(words, 12.8, 3.0) == [3.0, 6.0, 9.0]
+    assert edit.punch_times(words, 12.8, 100.0) == []
+    run_on = [{"word": "a", "start": t * 0.5, "end": t * 0.5 + 0.4} for t in range(24)]
+    assert edit.punch_times(run_on, 12.0, 3.0) == [6.0]       # no break: after twice as long
+    f = edit.punch_filter([3.0, 6.0, 9.0], 1.08)
+    assert f.startswith("zoompan=z='1+0.080*(between(it,3.0,5.999)+between(it,9.0,")
+    assert f.endswith("s=1080x1920:fps=30,")
+    assert edit.punch_filter([], 1.08) == "" and edit.punch_filter([3.0], 1.0) == ""
+
+def test_no_unseen_clip_after_an_off_topic_look(monkeypatch):
+    one = {**CFG, "vision_max_looks": 1}
+    asked = looks(monkeypatch, {0.0: {"visual": 2.0, "topic": False, "screen": "people talking"}})
+    scored = [cand(0.9, 0.0), cand(0.88, 2.0), cand(0.85, 100.0)]   # the second overlaps the first
+    out, n = pipeline._apply_eyes("x.mp4", scored, scorer, one, 1)
+    assert asked == [0.0] and n == 1 and [x[0] for x in out] == [0.0, 0.0, 0.0]
+    asked = looks(monkeypatch, {0.0: {"visual": 6.0, "topic": True, "screen": "a chase"}})
+    scored = [cand(0.9, 0.0), cand(0.85, 100.0)]
+    out, n = pipeline._apply_eyes("x.mp4", scored, scorer, one, 1)
+    assert asked == [0.0] and out[1][0] == scored[1][0]       # a good look spoils nothing

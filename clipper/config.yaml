@@ -88,9 +88,13 @@ weights:
   loudness: 0.25
   chat: 0.20              # ignored when chat is not readable
   visual: 0.40            # what the vision model saw; only counts for moments it looked at
+  motion: 0.25            # picture motion spike; only counts for action moments
 
 # Eyes: before a moment becomes a clip, six frames from it go to a vision model,
-# which says what is on screen and rates it 0-10. It gets the picture only.
+# which answers yes/no questions about it (nothing to watch? gameplay? a clear
+# event? a strong reaction? the wanted topic?). The 0-10 rating is worked out
+# from the answers. It gets the picture only. Black and frozen pictures are
+# dropped by a quick ffmpeg check before the model is asked.
 vision: true              # true = look at the best candidates before clipping
 vision_model: qwen3.5:4b  # must accept images: an Ollama model when llm_backend is
                           # local, a Venice model when it is venice
@@ -100,3 +104,14 @@ vision_max_looks: 1       # frames are checked for at most this many candidates
                           # per clip wanted, best first, to bound the cost
 vision_gpu: false         # false = the vision model runs on the CPU. On this machine
                           # (RTX 3060 6 GB, Ollama 0.40.19) it crashed on the GPU.
+vision_topic: GTA 6       # a moment whose picture does not show this is not clipped
+                          # (another game, a video, people just talking). null = any
+action_moments: true      # also look for moments where the picture and the sound
+                          # jump while nobody is talking; clipped only when the
+                          # vision model sees a clear event in them
+
+# Editing style learned from the most viewed Shorts (see README, "What the top Shorts taught").
+clip_targets: [20, 29, 45]  # clip lengths aimed for, seconds (their quartiles: 19, 29, 45)
+hook_seconds: 2             # an action clip starts this long before its biggest movement
+punch_in: 1.08              # zoom used for the punch-in switches; 1 or 0 turns them off
+punch_every: 3.0            # at least this many seconds between two switches

@@ -8,6 +8,8 @@ class Window:
     end: float
     text: str
     words: list = field(default_factory=list, repr=False)
+    action: bool = False     # found from picture motion, not from speech
+    note: str = ""           # what the eyes saw, when they looked
 
     @property
     def duration(self) -> float:
@@ -30,10 +32,11 @@ def sentences(words: list, gap: float = 0.7, max_len: float = 15.0) -> list:
     return out
 
 
-def candidate_windows(words: list, min_s: float, max_s: float) -> list:
-    """Windows that start and end on sentence boundaries, min_s..max_s long."""
+def candidate_windows(words: list, min_s: float, max_s: float, targets=None) -> list:
+    """Windows that start and end on sentence boundaries, min_s..max_s long.
+    For each start, the window nearest to each length in `targets` is kept."""
     sents = sentences(words)
-    targets = (min_s + 5, (min_s + max_s) / 2, max_s - 5)
+    targets = tuple(targets or (min_s + 5, (min_s + max_s) / 2, max_s - 5))
     out = []
     for i in range(len(sents)):
         start = sents[i][0]["start"]

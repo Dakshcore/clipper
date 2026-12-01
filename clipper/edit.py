@@ -200,6 +200,34 @@ def build_ass(words: list, style: str, y: int) -> str:
     return head + body
 
 
+# ---------- punch-in ----------
+
+def punch_times(words: list, total: float, every: float) -> list:
+    """Times (final timeline) where the picture switches between normal and
+    zoomed in. A switch lands on the start of a sentence or after a pause, at
+    least `every` seconds after the last one and not in the last 1.5 s. Speech
+    that runs on with no break gets one on a word start after twice as long."""
+    out, last = [], 0.0
+    for prev, w in zip(words, words[1:]):
+        since = w["start"] - last
+        fresh = prev["word"][-1:] in ".?!," or w["start"] - prev["end"] > 0.25
+        if ((fresh and since >= every) or since >= 2 * every) and w["start"] <= total - 1.5:
+            out.append(round(w["start"], 2))
+            last = w["start"]
+    return out
+
+
+def punch_filter(times: list, zoom: float) -> str:
+    """ffmpeg filter that shows every second stretch between `times` zoomed
+    in by `zoom`, as a hard switch like a cut. Empty when there is nothing to do."""
+    if not times or zoom <= 1.0:
+        return ""
+    spans = list(zip(times[0::2], times[1::2] + [1e6]))
+    on = "+".join(f"between(it,{a},{b - 0.001:.3f})" for a, b in spans)
+    return (f"zoompan=z='1+{zoom - 1:.3f}*({on})':d=1:x='iw/2-(iw/zoom/2)':"
+            f"y='ih/2-(ih/zoom/2)':s={OUT_W}x{OUT_H}:fps=30,")
+
+
 # ---------- render ----------
 
 def _select(intervals: list) -> str:
@@ -217,7 +245,7 @@ def _measure_loudness(src, cs, dur, achain, target) -> dict:
 
 def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
               caption_style: str = None) -> dict:
-    """Render one vertical clip. Returns {'layout', 'duration', 'cuts'}."""
+    """Render one vertical clip. Returns {'layout', 'duration', 'cuts', 'punches'}."""
     src, out_path, work_dir = (Path(p).resolve() for p in (src, out_path, work_dir))
     info = probe(src)
     W, H = info["width"], info["height"]
@@ -258,6 +286,9 @@ def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
     ass = work_dir / f"captions_{os.getpid()}.ass"
     ass.write_text(build_ass(cap_words, style, cap_y), encoding="utf-8")
 
+    punches = punch_times(cap_words, sum(e - s for s, e in intervals),
+                          float(cfg.get("punch_every") or 3.0))
+    punch = punch_filter(punches, float(cfg.get("punch_in") or 0))
     sel = _select(intervals)
     vcut = f"select='{sel}',setpts=N/FRAME_RATE/TB," if cut else ""
     achain = f"aselect='{sel}',asetpts=N/SR/TB," if cut else ""
@@ -272,7 +303,7 @@ def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
     except (RuntimeError, KeyError, ValueError):
         pass  # fall back to single-pass loudnorm
 
-    graph = f"{v};[v0]{vcut}ass={ass.name}[v];[0:a]{achain}{ln}[a]"
+    graph = f"{v};[v0]{vcut}{punch}ass={ass.name}[v];[0:a]{achain}{ln}[a]"
     tmp = out_path.with_name(out_path.stem + ".tmp.mp4")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -287,4 +318,4 @@ def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
         ass.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
     return {"layout": mode, "duration": sum(e - s for s, e in intervals),
-            "cuts": len(intervals) - 1}
+            "cuts": len(intervals) - 1, "punches": len(punches) if punch else 0}

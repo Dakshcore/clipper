@@ -6,12 +6,15 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
 from . import llm, vision
 from .edit import keep_intervals, make_clip
-from .moments import candidate_windows, pick, sentences, windows_from_picks
+from .moments import Window, candidate_windows, pick, sentences, windows_from_picks
 from .output import build_sidecar, make_clip_id, write_sidecar
 from .scoring import Signals, heuristic_text_score, load_scorer
-from .signals import chat_score, loudness_per_second, loudness_score
+from .signals import (chat_score, dead_picture, gray_frames, loudness_per_second,
+                      loudness_score, motion_per_second, motion_score)
 from .transcribe import device, transcribe
 from .util import OUT, done, log, probe
 
@@ -25,33 +28,95 @@ def _held(lock):
     return lock if lock is not None else contextlib.nullcontext()
 
 
-def _apply_eyes(path, scored: list, scorer, cfg: dict, max_clips: int):
+def action_windows(words: list, db, motion, cfg: dict, keep: int = 2) -> list:
+    """Windows where the picture moves and the sound jumps while nobody is
+    talking. The transcript cannot find these. Best first, no overlaps."""
+    length = min(float(cfg["min_clip_seconds"]) + 5.0, float(cfg["max_clip_seconds"]))
+    n = int(min(len(db), len(motion)))
+    talk = [False] * (n + 1)
+    for w in words:
+        for s in range(int(w["start"]), min(n, int(w["end"]) + 1)):
+            talk[s] = True
+    found = []
+    for start in range(0, int(n - length) + 1, 5):
+        end = start + length
+        if sum(talk[start: int(end)]) > 0.3 * length:
+            continue            # speech windows already cover this stretch
+        s = 0.5 * motion_score(motion, start, end) + 0.5 * loudness_score(db, start, end)
+        if s > 0:
+            # equal scores: the window that holds more of the motion wins
+            found.append((s, float(motion[start: int(end)].mean()), float(start), float(end)))
+    out = []
+    lead = float(cfg.get("hook_seconds") or 0)
+    for s, _, a, b in sorted(found, reverse=True):
+        if lead > 0:
+            # start just before the biggest movement, so the clip opens on it
+            peak = a + int(np.argmax(motion[int(a): int(b)]))
+            a = float(min(max(0.0, peak - lead), max(0.0, n - length)))
+            b = a + length
+        if len(out) < keep and all(b <= w.start or a >= w.end for w in out):
+            out.append(Window(a, b, "", [], action=True))
+    return out
+
+
+def _apply_eyes(path, scored: list, scorer, cfg: dict, max_clips: int, frames=None):
     """Look at the frames of the best candidates. `scored` is
     [(score, window, signals)]; returns ([(score, window)], number looked at).
-    A moment with nothing to watch gets score 0. A failed look changes nothing."""
+    A moment with nothing to watch gets score 0. A failed look changes nothing,
+    except for an action window, which is only clipped when the eyes saw it.
+    Once a look answers dead or off topic, moments of the same file that are
+    past the look limit are dropped too instead of being clipped unseen."""
     out = [(s, w) for s, w, _ in scored]
-    if not vision.enabled(cfg):
-        return out, 0
     floor, low = float(cfg["min_score"]), float(cfg.get("vision_min", 3))
-    order = sorted(range(len(scored)), key=lambda i: -scored[i][0])
-    looked = 0
-    for i in order[: max_clips + int(cfg.get("vision_max_looks", 3)) - 1]:
+    if cfg.get("vision") and frames is not None and len(frames):
+        for i, (score, w, _) in enumerate(scored):       # no model needed for this
+            why = dead_picture(frames, w.start, w.end) if score >= floor else None
+            if why:
+                log(f"eyes: {w.start:.0f}-{w.end:.0f}s dropped, the picture is {why}")
+                out[i] = (0.0, w)
+    if not vision.enabled(cfg):
+        return [(0.0 if w.action else s, w) for s, w in out], 0
+    order = sorted(range(len(scored)), key=lambda i: -out[i][0])
+    looked = tried = 0
+    spoiled = False     # a look at this file answered dead or off topic
+    limit = max_clips + int(cfg.get("vision_max_looks", 3)) - 1
+    for i in order:
         score, w, sig = scored[i]
         if score < floor:
             break               # the eyes only judge moments that would become clips
+        if out[i][0] < floor:
+            continue            # already dropped: dead picture, or overlaps a dropped one
+        if tried >= limit:
+            if w.action or spoiled:     # never clip unseen after a dead or off-topic look
+                out[i] = (0.0, w)
+            continue
+        tried += 1
         seen = vision.look(path, w.start, w.end, cfg)
         if seen is None:
+            if w.action:
+                out[i] = (0.0, w)
             continue
         looked += 1
+        w.note = seen["screen"]
+        spoiled = spoiled or bool(seen.get("dead")) or seen.get("topic") is False
+        if w.action and not seen.get("event"):
+            seen = {**seen, "visual": 0.0}     # motion alone is not a moment
         if seen["visual"] < low:
             new = 0.0
         else:
             sig.visual = seen["visual"] / 10.0
             new = float(scorer(w, sig))
-        log(f"eyes: {w.start:.0f}-{w.end:.0f}s visual {seen['visual']:.0f}/10, "
+        yes = " ".join(k for k, v in seen.items() if v is True) or "none"
+        log(f"eyes: {w.start:.0f}-{w.end:.0f}s visual {seen['visual']:.1f}/10 (yes: {yes}), "
             f"score {score:.3f} -> {new:.3f}"
             f"{' (dropped, nothing to watch)' if new == 0.0 else ''}: {seen['screen']}")
         out[i] = (new, w)
+        if new == 0.0:
+            # the same picture: moments that mostly overlap a dropped one go too
+            for j, (s2, w2) in enumerate(out):
+                both = min(w.end, w2.end) - max(w.start, w2.start)
+                if j != i and s2 > 0.0 and both >= 0.5 * (w2.end - w2.start):
+                    out[j] = (0.0, w2)
     return out, looked
 
 
@@ -66,17 +131,23 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
     with _held(lock):
         words = transcribe(path, cfg)
         db = loudness_per_second(path)
-    cands = candidate_windows(words, cfg["min_clip_seconds"], cfg["max_clip_seconds"])
+        frames = gray_frames(path) if cfg.get("vision") else None
+    cands = candidate_windows(words, cfg["min_clip_seconds"], cfg["max_clip_seconds"],
+                              cfg.get("clip_targets"))
     # drop windows that would fall under the minimum once dead air is trimmed
     gap, min_s = float(cfg["dead_air_seconds"]), float(cfg["min_clip_seconds"])
     cands = [w for w in cands
              if sum(b - a for a, b in keep_intervals(w.words, w.start, w.end, gap)) >= min_s]
     if verbose:
         done("transcribe", f"{len(words)} words on {device()}, {len(cands)} candidate windows")
-    if not cands:
+    llm.configure(cfg)
+    acts = []
+    if frames is not None and len(frames) and cfg.get("action_moments", True)             and vision.enabled(cfg):
+        motion = motion_per_second(frames)
+        acts = action_windows(words, db, motion, cfg)
+    if not cands and not acts:
         return []
 
-    llm.configure(cfg)
     use_llm = llm.available()
     model = llm.active_model()
     if not _warned:
@@ -89,7 +160,7 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
     # the moments itself. Used when the backend supports it; otherwise, or
     # when it returns nothing usable, the pre-cut windows are rated one by one.
     chosen_by_llm = []
-    if use_llm and cfg.get("llm_pick_moments", True) and llm.supports_picks():
+    if cands and use_llm and cfg.get("llm_pick_moments", True) and llm.supports_picks():
         sents = sentences(words)
         picks = llm.pick_moments(
             [(x[0]["start"], x[-1]["end"], " ".join(w["word"] for w in x)) for x in sents],
@@ -113,15 +184,18 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
         llm_set = ({id(w) for w in cheap[: int(cfg["llm_max_candidates"])]}
                    if use_llm else set())
 
+    pool = list(pool) + acts
+    loud.update({id(w): loudness_score(db, w.start, w.end) for w in acts})
     scored = []
     for w in pool:
         sig = Signals(
             loudness=loud[id(w)],
+            motion=motion_score(motion, w.start, w.end) if w.action else None,
             chat_rate=chat_score(chat_times, offset + w.start, offset + w.end) if chat_times else None,
             llm_model=model if id(w) in llm_set else None,
             weights=cfg["weights"])
         scored.append((float(scorer(w, sig)), w, sig))
-    scored, looked = _apply_eyes(path, scored, scorer, cfg, max_clips)
+    scored, looked = _apply_eyes(path, scored, scorer, cfg, max_clips, frames)
     local_taken = [(a - offset, b - offset) for a, b in taken]
     chosen = pick(scored, max_clips, float(cfg["min_score"]), local_taken)
     if verbose:
@@ -144,17 +218,17 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
         t = time.time()
         with _held(lock):
             res = make_clip(path, w, cfg, mp4, work_dir)
-        meta = (llm.rate(w.text, model) if use_llm else None) or {}
+        meta = (llm.rate(w.text, model) if use_llm and w.text else None) or {}
         side = build_sidecar(
             clip_id=clip_id, source_url=source_url, platform=platform, start=start, end=end,
             duration=probe(mp4)["duration"], score=score, transcript=w.text,
-            title=meta.get("title", ""), description=meta.get("description", ""),
+            title=meta.get("title", "") or w.note, description=meta.get("description", ""),
             hashtags=meta.get("hashtags"))
         write_sidecar(OUT, side)
         taken.append((start, end))
         out.append(side)
-        log(f"clip {clip_id}: {side['duration']}s, layout {res['layout']}, "
-            f"{res['cuts']} dead-air cuts, score {score:.3f}, rendered in {time.time() - t:.0f}s")
+        log(f"clip {clip_id}: {'action moment, ' if w.action else ''}{side['duration']}s, layout {res['layout']}, "
+            f"{res['cuts']} dead-air cuts, {res.get('punches', 0)} punch-ins, score {score:.3f}, rendered in {time.time() - t:.0f}s")
     return out
 
 

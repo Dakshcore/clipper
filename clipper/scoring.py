@@ -29,6 +29,7 @@ class Signals:
     chat_rate: float = None          # 0..1 chat spike, None if chat not readable
     llm_model: str = None            # model id for llm.rate, None to skip the LLM
     visual: float = None             # 0..1 from the vision model, None if not looked at
+    motion: float = None             # 0..1 picture motion spike; set for action windows
     weights: dict = field(default_factory=lambda: {"text": 0.55, "loudness": 0.25, "chat": 0.20})
 
 
@@ -57,12 +58,18 @@ def score_window(window, signals: Signals) -> float:
     see llm.py; text heuristic when neither is available), blended with
     loudness and chat rate."""
     rating = llm.rate(window.text, signals.llm_model) if signals.llm_model else None
-    if rating:
+    if getattr(window, "action", False):
+        text = 0.0
+    elif rating:
         text = (0.6 * rating["hook"] + 0.4 * rating["standalone"]) / 10.0
     else:
         text = heuristic_text_score(window.text)
     w = signals.weights
-    parts = [(w.get("text", 0.0), text), (w.get("loudness", 0.0), signals.loudness)]
+    parts = [(w.get("loudness", 0.0), signals.loudness)]
+    if not getattr(window, "action", False):
+        parts.append((w.get("text", 0.0), text))     # an action window has no words to rate
+    if signals.motion is not None:
+        parts.append((w.get("motion", 0.0), signals.motion))
     if signals.chat_rate is not None:
         parts.append((w.get("chat", 0.0), signals.chat_rate))
     if signals.visual is not None:

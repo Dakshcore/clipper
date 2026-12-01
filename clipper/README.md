@@ -603,3 +603,116 @@ Not verified:
 Limits: candidates still come from speech, so action with nobody talking is
 not found. The eyes rate how watchable the picture is, not whether it is on
 topic.
+
+### Eyes, second pass: cheap checks, action moments, yes/no questions (2026-12-01)
+
+Three gaps from the first pass were closed.
+
+- Dead pictures without a model. `signals.gray_frames` reads the file once at
+  2 frames per second, 64 x 36 grayscale. `dead_picture` drops a moment when
+  at least 90% of it is black or frozen. All four made-up dead screens (black,
+  frozen frame, "Loading...", "STARTING SOON") were caught, each in under 1 s;
+  12 real clips and 2 raw segments were not flagged. Reading a 60 s 720p
+  segment took 2.3 to 2.4 s.
+- Action moments. `pipeline.action_windows` proposes windows where the picture
+  motion and the loudness jump while speech covers at most 30% of the window.
+  Such a window has no words, so it is scored on loudness and motion
+  (`weights.motion`, 0.25) and is clipped only when the vision model answers
+  that a clear event is visible. Its title is what the model saw. No captions.
+- Yes/no questions. The model no longer gives a number. It answers `dead`,
+  `game`, `event`, `reaction` and, when `vision_topic` is set, `topic`.
+  `vision.rating` turns that into 0-10: dead 0, off topic 2, otherwise 3
+  plus 1.5 for game, 2.5 for event, 1.5 for reaction.
+- A dropped moment also drops the candidates that overlap it by half or more.
+  Before this, a run on a real segment dropped the best window and then
+  clipped an overlapping one that was never looked at.
+- Frames in the picture now fit inside 384 x 360. On a 16:9 recording the
+  old size (640 x 360 per frame) took the CPU model 45 to 46 s per look; the
+  new size took 18 to 19 s.
+
+`pytest clipper/tests -q`: 121 passed.
+
+Measured on 2026-12-01 with `qwen3.5:4b` on the CPU and `vision_topic: GTA 6`:
+
+- 4 dead screens and 8 rendered clips spread over the score range: 12 of 12
+  answered, 19 to 21 s per real clip. The three text-only dead screens were
+  answered `dead`. The top-scored clip (0.792, a streamer watching another
+  stream) was answered off topic, as were a black-hole explainer and a
+  multi-person chat stream. The five Twitch clips were answered on topic.
+- `process_media` on three raw 60 s segments with `llama3.2` for text and the
+  eyes together: 37, 68 and 53 s per segment, no crash, 0 clips. All three
+  best moments were dropped: one action window with no visible event and two
+  speech windows answered off topic (people talking, a split screen).
+
+Not verified:
+
+- No action moment has become a clip yet, so that render path has only been
+  run in unit tests.
+- The topic answers were not checked by eye beyond the cases named above.
+  The check is strict: people talking in a GTA 6 category stream are dropped.
+  Set `vision_topic: null` to turn it off.
+- At 37 to 68 s per 60 s segment one stream is near real time. Three streams
+  at once have not been timed and will likely fall behind.
+- The rating points and the 0.25 motion weight are guesses.
+
+### What the top Shorts taught (2026-12-01)
+
+A study of the 1,000 most viewed Shorts found among 1,173 large Shorts
+channels (method, limits and every figure: `shorts-study/REPORT.md`, kept
+outside this repo). Those Shorts are mostly family videos, so only their
+structure was carried over, not their content.
+
+| Measured on the top Shorts | Change here |
+|---|---|
+| Length: median 29 s, middle half 19 to 45 s | `clip_targets: [20, 29, 45]`. For each start, `candidate_windows` keeps the window nearest to each target. Before: 20, 37.5 and 55 s. |
+| First shot change: median 2 s, inside 3 s for 67.3% | `hook_seconds: 2`. An action window now starts 2 s before its biggest movement instead of on a 5 s grid. Speech clips already start on the first word. |
+| A new shot about every 2.3 s (median 4 changes per 10 s); one unbroken take in 5.9% | `punch_in: 1.08`, `punch_every: 3.0`. `edit.punch_times` switches the picture between normal and 8% zoomed in on a sentence start or pause, at least 3 s apart, or on a word start after 6 s of run-on speech. Captions are drawn after the zoom and do not move. |
+| Vision sample of 35: the first frame shows the subject clearly in 27 (77.1%), the subject is big and central in 17 (48.6%), the end shows a different result in 5 (14.3%) | Three more yes/no questions for the eyes: `clear`, `opens`, `payoff`. |
+
+The new questions and what a yes adds to the 0-10 picture rating:
+
+- `clear` (+0.5): one scene fills the picture and its main subject is big,
+  not a desktop, a browser page, small windows or a tiny figure.
+- `opens` (+1.0): something is already happening in the first frame.
+- `payoff` (+0.5): the last frames show a clearly different result than the
+  first.
+
+Dead (0) and off topic (2) still override everything. The log line now lists
+the questions answered yes.
+
+Measured on 2026-12-01 on real recordings. Clips went to a scratch folder,
+not to `out`.
+
+- Punch-ins: two 60 s Kick segments, each rendered with and without. Clips
+  of 22.9 s and 20.4 s got 3 switches each. Render time 19.5 and 20.8 s with,
+  17.5 and 19.5 s without. Checked on a frame sheet by eye: the zoom shows
+  and the captions stay the same size.
+- New questions: six real moments through `vision.look`, 31 to 34 s per look
+  on the CPU with nothing else using the model. The first wording of `clear`
+  and `opens` was answered yes for 5 of 5 moments, so it was rewritten to
+  name what does not count. After that: `clear` yes for three shots of
+  people filling the frame and no for a browser layout and two desktops;
+  `opens` yes for 1 of 6; `payoff` yes for 0 of 6. A desktop that passed as
+  off topic before is now answered `dead`. I looked at 2 of the 6 pictures
+  myself.
+- Whole pipeline on three segments, with another job sharing the vision
+  model: 67, 113 and 60 s. One clip came out: 31.4 s, 8 punch-ins.
+- That clip was a bug. The eyes had answered off topic for the best moment
+  of the segment, and a second moment was then clipped without being looked
+  at. Two causes, both fixed in `_apply_eyes`: the loop stopped at the first
+  moment already dropped by the overlap rule, and a moment past the look
+  limit kept its score. Now, once a look answers dead or off topic, moments
+  of the same file past the look limit are dropped. Same segment again:
+  0 clips, 45 s. `pytest clipper/tests -q`: 127 passed.
+
+Not verified:
+
+- Whether any of this raises views. The study shows what top Shorts look
+  like, not what causes views, and those Shorts are not game clips.
+- The points (0.5, 1.0, 0.5), the 8% zoom and the 3 s gap are choices, not
+  measured optimums.
+- `payoff` has not been answered yes on a real recording yet.
+- The 2 s hook for action clips is covered by a unit test only. No action
+  moment has become a clip yet.
+- A look now takes 31 to 34 s on these moments. The four-question prompt
+  measured 19 to 21 s on other clips, so live streams will fall further behind.
