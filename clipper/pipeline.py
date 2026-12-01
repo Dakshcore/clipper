@@ -240,7 +240,9 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
                 ends.append(float(scorer(w, sig)))
             sig.visual = None
             judge.remember(clip_id, vision.contact_sheet(path, w.start, w.end),
-                           ends[0], ends[1], w.action)
+                           ends[0], ends[1], w.action,
+                           vision.end_frame(path, w.start, w.end)
+                           if cfg.get("game_banners") else None)
         write_sidecar(OUT, side)
         taken.append((start, end))
         out.append(side)

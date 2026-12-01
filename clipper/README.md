@@ -805,3 +805,30 @@ Checked: one real 720p Kick segment rendered with a hook in 9.97 s against
 keyword, so the green word was checked on a test frame instead. Not
 measured: whether either change brings more views. In the Shorts study only
 12 of 35 sampled top Shorts had words drawn over the picture.
+
+## Game events: banners read by the daily judge (2026-12-01)
+
+Two ideas were tried on 8 saved clip pictures with the local vision model.
+
+- **Asking `payoff` from the first and last frame only: not used.** It said
+  yes on 3 of 8. Checked by eye, 2 of those 3 were made up (a parked truck
+  called "flipped over", a passing tanker called "crashing"). The six-frame
+  question said no on all 8.
+- **Reading a game banner: used, as its own question.** Added to the existing
+  questions it found no banner on any of the 8 and turned the `topic` answer
+  from yes to no on all 8, so it is not part of that prompt. Asked alone about
+  one 768 px frame it got 8 of 8 right: 4 frames with WASTED, BUSTED, MISSION
+  PASSED and MISSION FAILED drawn on, 4 without. Each answer took 16 to 39 s.
+  One more real end frame with no banner was also answered correctly (33.6 s).
+
+With `game_banners: true` the clipper saves one large frame from 0.5 s before
+the end of each clip (`work/looks/<clip_id>.end.jpg`). The daily judge asks
+the banner question only when it can change the result: the picture is
+gameplay, no event was seen, and the judge has used less than half of the time
+between `judge_at` and `publish_at`. A banner counts as an event, so the clip
+gets the event points and an action clip is no longer dropped.
+
+Limits: the banners in the test were drawn on, not real GTA 6 banners. Only
+one frame is checked, so a banner that is gone 0.5 s before the end is missed.
+Clips looked at live (between `judge_at` and `publish_at`) are not checked.
+No clip labels existed yet, so nothing was checked against labels.

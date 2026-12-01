@@ -59,6 +59,7 @@ DEFAULTS = {
     "hook_seconds": 2,
     "punch_in": 1.08,
     "punch_every": 3.0,
+    "game_banners": False,
     "hook_title": True,
     "hook_seconds": 2.0,
     "caption_keywords": True,

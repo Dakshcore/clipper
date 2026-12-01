@@ -50,12 +50,15 @@ def deferred(cfg: dict, now: float = None) -> bool:
             and not in_window(cfg, now))
 
 
-def remember(clip_id: str, sheet, s0: float, s1: float, action: bool) -> None:
+def remember(clip_id: str, sheet, s0: float, s1: float, action: bool, frame=None) -> None:
     """Keep the picture and the two ends of the score for the judge:
-    s0 is the score with visual 0, s1 with visual 10."""
+    s0 is the score with visual 0, s1 with visual 10. `frame` is the large
+    end frame for the banner question."""
     LOOKS.mkdir(parents=True, exist_ok=True)
     if sheet:
         (LOOKS / f"{clip_id}.jpg").write_bytes(sheet)
+    if frame:
+        (LOOKS / f"{clip_id}.end.jpg").write_bytes(frame)
     tmp = LOOKS / f"{clip_id}.json.tmp"
     tmp.write_text(json.dumps({"clip_id": clip_id, "s0": round(float(s0), 4),
                                "s1": round(float(s1), 4), "action": bool(action)}),
@@ -64,7 +67,7 @@ def remember(clip_id: str, sheet, s0: float, s1: float, action: bool) -> None:
 
 
 def _forget(clip_id: str) -> None:
-    for ext in ("json", "jpg"):
+    for ext in ("json", "jpg", "end.jpg"):
         (LOOKS / f"{clip_id}.{ext}").unlink(missing_ok=True)
 
 
@@ -96,6 +99,27 @@ def new_score(note: dict, seen: dict, low: float) -> float:
         return 0.0
     v = visual / 10.0
     return max(0.0, min(1.0, note["s0"] + (note["s1"] - note["s0"]) * v))
+
+
+def _banner(cid: str, seen: dict, cfg: dict, used: float) -> dict:
+    """`seen`, with a game banner counted as an event. The banner question is
+    only asked when it can change the answer (gameplay, no event seen) and
+    while the judge has used less than half its time."""
+    if (not cfg.get("game_banners") or seen.get("dead") or seen.get("event")
+            or not seen.get("game") or seen.get("topic") is False):
+        return seen
+    a, b = minute(cfg.get("judge_at")), minute(cfg.get("publish_at"))
+    if a is None or b is None or used > ((b - a) % 1440) * 60 / 2:
+        return seen
+    try:
+        frame = (LOOKS / f"{cid}.end.jpg").read_bytes()
+    except OSError:
+        return seen
+    text = vision.banner(frame, cfg)
+    if not text:
+        return seen
+    seen = {**seen, "event": True, "banner": text}
+    return {**seen, "visual": vision.rating(seen)}
 
 
 def judge(cfg: dict, out_dir: Path = None, stop=None) -> dict:
@@ -132,6 +156,7 @@ def judge(cfg: dict, out_dir: Path = None, stop=None) -> dict:
             rest.append((note, side))      # could not be seen: treated as unseen
             continue
         res["looked"] += 1
+        seen = _banner(cid, seen, cfg, time.time() - t0)
         new = new_score(note, seen, low)
         write_sidecar(out_dir, {**side, "score": round(new, 4)})
         _forget(cid)
@@ -139,7 +164,8 @@ def judge(cfg: dict, out_dir: Path = None, stop=None) -> dict:
         yes = " ".join(k for k, v in seen.items() if v is True) or "none"
         log(f"judge: {cid} visual {seen['visual']:.1f}/10 (yes: {yes}), "
             f"score {side['score']:.3f} -> {new:.3f}"
-            f"{' (dropped, nothing to watch)' if new == 0.0 else ''}: {seen['screen']}")
+            f"{' (dropped, nothing to watch)' if new == 0.0 else ''}: {seen['screen']}"
+            + (f" [banner: {seen['banner']}]" if seen.get("banner") else ""))
     for note, side in rest:
         # an action clip is never published unseen; the others are held back
         # only when enough seen clips passed to fill the day
@@ -149,7 +175,8 @@ def judge(cfg: dict, out_dir: Path = None, stop=None) -> dict:
             tmp.write_text(json.dumps({**note, "held": True, "score_before": side["score"]}),
                            encoding="utf-8")
             os.replace(tmp, LOOKS / f"{note['clip_id']}.json")
-            (LOOKS / f"{note['clip_id']}.jpg").unlink(missing_ok=True)
+            for ext in ("jpg", "end.jpg"):
+                (LOOKS / f"{note['clip_id']}.{ext}").unlink(missing_ok=True)
             res["held"] += 1
         else:
             res["left"] += 1

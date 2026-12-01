@@ -131,3 +131,7 @@ video_encoder: libx264   # h264_nvenc was no faster here and made files 56% bigg
 hook_title: true          # show the clip's title in a box over the first seconds
 hook_seconds: 2.0         # how long the title stays; 0 turns it off
 caption_keywords: true    # numbers and stressed words in the captions are green
+
+# Game events (2026-12-01)
+game_banners: true        # the daily judge reads a big game banner (WASTED,
+                          # MISSION PASSED) in the clip's end frame as an event
