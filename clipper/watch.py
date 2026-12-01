@@ -4,7 +4,7 @@ import time
 
 import numpy as np
 
-from . import discover
+from . import discover, judge
 from .chat import start_chat
 from .config import norm_url
 from .ingest import Recorder, check_live, concat_segments
@@ -68,6 +68,14 @@ def _tidy(cfg: dict) -> None:
         cleanup(WORK, float(cfg["raw_retention_hours"]), cfg.get("raw_max_gb"))
     except Exception as e:
         log(f"cleanup failed: {type(e).__name__}: {str(e)[:200]}")
+
+
+def _judge(cfg: dict, stop: threading.Event) -> None:
+    """The daily picture check. A failure is logged and never stops a recording."""
+    try:
+        judge.judge(cfg, stop=stop)
+    except Exception as e:
+        log(f"judge failed: {type(e).__name__}: {str(e)[:200]}")
 
 
 def _mark(sdir, names: list) -> None:
@@ -202,6 +210,7 @@ def watch(cfg: dict, minutes: float = None) -> None:
            f"{cfg['discover_rescan_minutes']} min" if find else "") + "; Ctrl+C to stop")
     deadline = time.time() + minutes * 60 if minutes else None
     next_scan = 0.0
+    judging, judged_day, judge_stop = None, None, threading.Event()
     try:
         while True:
             if find and time.time() >= next_scan:
@@ -225,6 +234,12 @@ def watch(cfg: dict, minutes: float = None) -> None:
                         start(u)
                     log(f"discover: {len(add)} started, {len(drop)} stopped, "
                         f"{len(running)} channel(s) watched")
+            if (cfg.get("vision_when") == "judge" and judge.in_window(cfg)
+                    and judged_day != time.strftime("%Y-%m-%d")
+                    and (judging is None or not judging.is_alive())):
+                judged_day = time.strftime("%Y-%m-%d")
+                judging = threading.Thread(target=_judge, args=(cfg, judge_stop), daemon=True)
+                judging.start()
             if deadline and time.time() > deadline:
                 break
             if not find and not any(t.is_alive() for t, _ in running.values()):
@@ -232,6 +247,7 @@ def watch(cfg: dict, minutes: float = None) -> None:
             time.sleep(1)
     except KeyboardInterrupt:
         pass
+    judge_stop.set()
     _shutdown(running)
     from . import llm
     if llm.USAGE["calls"]:

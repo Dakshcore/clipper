@@ -716,3 +716,50 @@ Not verified:
   moment has become a clip yet.
 - A look now takes 31 to 34 s on these moments. The four-question prompt
   measured 19 to 21 s on other clips, so live streams will fall further behind.
+
+### Speed: the picture check moved to once a day (2026-12-01)
+
+Before: every candidate was shown to the vision model while the stream was
+recording. A look took 31 to 34 s on the CPU. In the live log (43 segments)
+17 were skipped and the clipper ran a median of 147 s behind live.
+
+Now, with `vision_when: judge`:
+
+- A clip is rendered without a model look. Only the cheap dead-picture check
+  runs. The picture the model would have seen is kept in `work/looks/` with
+  the score at visual 0 and at visual 10 (`judge.py`).
+- From `judge_at` (20:15) the clipper looks at the day's waiting clips, best
+  score first, and rewrites each sidecar score. It stops once `judge_keep`
+  (10) pass at `judge_pass_score` (0.5) or after `judge_max_looks` (40).
+- Once 10 passed, clips nobody looked at get score 0, so an unseen clip never
+  goes out ahead of a seen one. An action clip is never left unseen.
+- Between `judge_at` and `publish_at` the clipper looks live again.
+- `vision_when: live` is the old behaviour.
+
+Measured on one 60 s Kick segment (720p) while the live clipper was also
+running, `min_score` forced to 0 so a clip is always made:
+
+| | Time for the segment |
+|---|---|
+| `vision_when: live` | 173.14 s |
+| `vision_when: judge` | 77.19 s |
+
+The two runs picked different moments, so this is one data point, not a fair
+race. The judge's one look took 60 s in that run (the CPU was shared).
+
+Graphics card encoder (`video_encoder: h264_nvenc`): three renders each of
+the same 29 s window. The first pair ran cold; the other two:
+
+| Encoder | Run 2 | Run 3 | File |
+|---|---|---|---|
+| libx264 | 11.73 s | 10.43 s | 7.31 MB |
+| h264_nvenc | 11.52 s | 10.51 s | 11.42 MB |
+
+No real gain: the time goes to the filters, face sampling and the loudness
+pass, which run on the CPU. The file is 56% bigger. So the default stays
+`libx264`; `h264_nvenc` and `auto` remain as options.
+
+Not verified: a full day with the judge running at 20:15. If each look takes
+60 s, 40 looks do not fit in the 45 minutes before 21:00. In deferred mode
+more action clips are rendered (the live look used to drop most of them);
+they score high before the look, so they can use up looks.

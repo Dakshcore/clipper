@@ -115,3 +115,15 @@ clip_targets: [20, 29, 45]  # clip lengths aimed for, seconds (their quartiles: 
 hook_seconds: 2             # an action clip starts this long before its biggest movement
 punch_in: 1.08              # zoom used for the punch-in switches; 1 or 0 turns them off
 punch_every: 3.0            # at least this many seconds between two switches
+# Speed (2026-12-01). The picture check took 31 to 34 s a look on the CPU and
+# put three streams 51 to 241 s behind live, so it can run once a day instead.
+vision_when: judge        # live = look before every clip. judge = clip first, then
+                          # look at the day's best clips at judge_at and rewrite
+                          # their scores, so the publisher still only sees judged ones
+judge_at: "20:15"         # when the daily look starts (this computer's clock)
+publish_at: "21:00"       # the publisher's time. Between judge_at and this the
+                          # clipper looks live again: a clip made then would miss the judge
+judge_keep: 10            # stop once this many clips passed (the publisher's daily_best)
+judge_max_looks: 40       # at most this many looks a day
+judge_pass_score: 0.5     # a judged clip passes at or above this (the publisher's min_score)
+video_encoder: libx264   # h264_nvenc was no faster here and made files 56% bigger; auto = NVIDIA when it works

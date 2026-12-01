@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import llm, vision
+from . import judge, llm, vision
 from .edit import keep_intervals, make_clip
 from .moments import Window, candidate_windows, pick, sentences, windows_from_picks
 from .output import build_sidecar, make_clip_id, write_sidecar
@@ -59,7 +59,8 @@ def action_windows(words: list, db, motion, cfg: dict, keep: int = 2) -> list:
     return out
 
 
-def _apply_eyes(path, scored: list, scorer, cfg: dict, max_clips: int, frames=None):
+def _apply_eyes(path, scored: list, scorer, cfg: dict, max_clips: int, frames=None,
+                later: bool = False):
     """Look at the frames of the best candidates. `scored` is
     [(score, window, signals)]; returns ([(score, window)], number looked at).
     A moment with nothing to watch gets score 0. A failed look changes nothing,
@@ -76,6 +77,8 @@ def _apply_eyes(path, scored: list, scorer, cfg: dict, max_clips: int, frames=No
                 out[i] = (0.0, w)
     if not vision.enabled(cfg):
         return [(0.0 if w.action else s, w) for s, w in out], 0
+    if later:
+        return out, 0       # clipped now, looked at by judge.judge() before publishing
     order = sorted(range(len(scored)), key=lambda i: -out[i][0])
     looked = tried = 0
     spoiled = False     # a look at this file answered dead or off topic
@@ -195,7 +198,9 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
             llm_model=model if id(w) in llm_set else None,
             weights=cfg["weights"])
         scored.append((float(scorer(w, sig)), w, sig))
-    scored, looked = _apply_eyes(path, scored, scorer, cfg, max_clips, frames)
+    later = judge.deferred(cfg) and vision.enabled(cfg)
+    sigs = {id(w): sig for _, w, sig in scored}
+    scored, looked = _apply_eyes(path, scored, scorer, cfg, max_clips, frames, later)
     local_taken = [(a - offset, b - offset) for a, b in taken]
     chosen = pick(scored, max_clips, float(cfg["min_score"]), local_taken)
     if verbose:
@@ -224,6 +229,17 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
             duration=probe(mp4)["duration"], score=score, transcript=w.text,
             title=meta.get("title", "") or w.note, description=meta.get("description", ""),
             hashtags=meta.get("hashtags"))
+        if later:
+            # the judge needs the picture and both ends of the score before
+            # the sidecar appears, so a clip is never waiting without them
+            sig = sigs[id(w)]
+            ends = []
+            for v in (0.0, 1.0):
+                sig.visual = v
+                ends.append(float(scorer(w, sig)))
+            sig.visual = None
+            judge.remember(clip_id, vision.contact_sheet(path, w.start, w.end),
+                           ends[0], ends[1], w.action)
         write_sidecar(OUT, side)
         taken.append((start, end))
         out.append(side)

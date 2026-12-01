@@ -243,6 +243,31 @@ def _measure_loudness(src, cs, dur, achain, target) -> dict:
     return json.loads(m[-1]) if m else {}
 
 
+ENCODERS = {
+    "libx264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"],
+    # NVIDIA card: constant quality, no B-frames tuning needed for short clips
+    "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0"],
+}
+_encoder = {}
+
+
+def encoder(cfg: dict) -> str:
+    """The video encoder for renders. `video_encoder: auto` uses the NVIDIA
+    encoder when a one-frame test encode works, else libx264."""
+    want = str(cfg.get("video_encoder") or "auto")
+    if want in ENCODERS:
+        return want
+    if "auto" not in _encoder:
+        try:
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                 "-i", "color=black:s=1080x1920:r=30:d=0.2", *ENCODERS["h264_nvenc"],
+                 "-pix_fmt", "yuv420p", "-f", "null", "-"], timeout=30)
+            _encoder["auto"] = "h264_nvenc"
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            _encoder["auto"] = "libx264"
+    return _encoder["auto"]
+
+
 def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
               caption_style: str = None) -> dict:
     """Render one vertical clip. Returns {'layout', 'duration', 'cuts', 'punches'}."""
@@ -307,15 +332,24 @@ def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
     tmp = out_path.with_name(out_path.stem + ".tmp.mp4")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-             "-ss", f"{cs:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
-             "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-             "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
-             "-movflags", "+faststart", str(tmp)], cwd=str(work_dir))
+        enc = encoder(cfg)
+        for name in dict.fromkeys((enc, "libx264")):
+            try:
+                run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                     "-ss", f"{cs:.3f}", "-t", f"{dur:.3f}", "-i", str(src),
+                     "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
+                     *ENCODERS[name], "-pix_fmt", "yuv420p",
+                     "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
+                     "-movflags", "+faststart", str(tmp)], cwd=str(work_dir))
+                break
+            except RuntimeError:
+                if name == "libx264":
+                    raise
+                # the graphics card encoder was busy or failed: this clip on the CPU
         os.replace(tmp, out_path)
     finally:
         ass.unlink(missing_ok=True)
         tmp.unlink(missing_ok=True)
     return {"layout": mode, "duration": sum(e - s for s, e in intervals),
-            "cuts": len(intervals) - 1, "punches": len(punches) if punch else 0}
+            "cuts": len(intervals) - 1, "punches": len(punches) if punch else 0,
+            "encoder": name}

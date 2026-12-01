@@ -175,6 +175,11 @@ def look(path, start: float, end: float, cfg: dict):
     if sheet is None:
         log("eyes: could not read frames for this moment")
         return None
+    return look_sheet(sheet, cfg)
+
+
+def look_sheet(sheet: bytes, cfg: dict):
+    """`look()` for a picture made earlier with `contact_sheet()`."""
     model = str(cfg["vision_model"])
     system, schema, keys = _prompt(cfg)
     if llm.backend() == "local":
