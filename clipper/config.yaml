@@ -127,3 +127,7 @@ judge_keep: 10            # stop once this many clips passed (the publisher's da
 judge_max_looks: 40       # at most this many looks a day
 judge_pass_score: 0.5     # a judged clip passes at or above this (the publisher's min_score)
 video_encoder: libx264   # h264_nvenc was no faster here and made files 56% bigger; auto = NVIDIA when it works
+# Polish (2026-12-01)
+hook_title: true          # show the clip's title in a box over the first seconds
+hook_seconds: 2.0         # how long the title stays; 0 turns it off
+caption_keywords: true    # numbers and stressed words in the captions are green

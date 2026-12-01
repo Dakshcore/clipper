@@ -790,3 +790,18 @@ fixed there: two labels saved at the same moment collided on the labels
 file, and a second key pressed before the first was saved landed on the
 same clip. Not checked: the page on the real `out/` folder, since a label
 there changes what gets published.
+
+### Polish: hook title and caption keywords (2026-12-01)
+
+- `hook_title`: the clip's title is shown in a dark box near the top for the
+  first `hook_seconds` (2.0), then fades. The title now comes from the model
+  before the render. No box when there is no title or it is just "Clip".
+- `caption_keywords`: in the captions a number, a stressed word (a fixed
+  list in `edit.STRESS`, English only) or a word said with "!" is green and
+  grows while it is said. At most one word in three.
+
+Checked: one real 720p Kick segment rendered with a hook in 9.97 s against
+10.59 s without, and the frame at 1 s shows the box. That segment had no
+keyword, so the green word was checked on a test frame instead. Not
+measured: whether either change brings more views. In the Shorts study only
+12 of 35 sampled top Shorts had words drawn over the picture.

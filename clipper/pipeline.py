@@ -221,9 +221,10 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
             taken.append((start, end))
             continue
         t = time.time()
-        with _held(lock):
-            res = make_clip(path, w, cfg, mp4, work_dir)
+        # the title is needed before the render: it is shown as the hook
         meta = (llm.rate(w.text, model) if use_llm and w.text else None) or {}
+        with _held(lock):
+            res = make_clip(path, w, cfg, mp4, work_dir, hook=meta.get("title", ""))
         side = build_sidecar(
             clip_id=clip_id, source_url=source_url, platform=platform, start=start, end=end,
             duration=probe(mp4)["duration"], score=score, transcript=w.text,
@@ -244,7 +245,7 @@ def process_media(path, source_url: str, platform: str, cfg: dict, work_dir: Pat
         taken.append((start, end))
         out.append(side)
         log(f"clip {clip_id}: {'action moment, ' if w.action else ''}{side['duration']}s, layout {res['layout']}, "
-            f"{res['cuts']} dead-air cuts, {res.get('punches', 0)} punch-ins, score {score:.3f}, rendered in {time.time() - t:.0f}s")
+            f"{res['cuts']} dead-air cuts, {res.get('punches', 0)} punch-ins, {'hook title, ' if res.get('hook') else ''}score {score:.3f}, rendered in {time.time() - t:.0f}s")
     return out
 
 

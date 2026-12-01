@@ -155,9 +155,58 @@ def _clean(word: str) -> str:
     return re.sub(r"[{}\\]", "", word).upper()
 
 
-def build_ass(words: list, style: str, y: int) -> str:
-    """words: [{'word','start','end'}] on the final (cut) timeline."""
+# Words worth a second colour in the captions: numbers, and words people
+# stress. Matched on the bare lowercase word.
+STRESS = frozenset("""never always nobody everybody nothing everything insane crazy wild
+huge massive tiny dead died kill killed win won lost lose fail failed crash crashed
+broke broken perfect worst best first last free million billion thousand impossible
+finally actually literally wait stop run no yes what why how wow omg""".split())
+KEY_COLOUR = "&H66E65C&"     # green (ASS colours are blue-green-red)
+SPOKEN = "&H00FFFF&"         # yellow
+
+
+def keywords(words: list) -> set:
+    """Indexes of the caption words to colour: a number, a stressed word or a
+    word said with "!". At most one in three words, so colour stays rare."""
+    found = []
+    for i, w in enumerate(words):
+        raw = w["word"].strip()
+        bare = re.sub(r"[^\w$%]", "", raw).lower()
+        if not bare:
+            continue
+        if any(ch.isdigit() for ch in bare) or bare in STRESS or raw.endswith("!"):
+            found.append(i)
+    keep, last = set(), -3
+    for i in found:
+        if i - last >= 3:
+            keep.add(i)
+            last = i
+    return keep
+
+
+def hook_text(title: str) -> str:
+    """The title as shown over the first seconds, or "" when it says nothing
+    (no title, or the model's fallback word)."""
+    t = " ".join(re.sub(r"[{}\\]", "", title or "").split())
+    return "" if len(t) < 4 or t.lower().strip(" .!") in ("clip", "untitled") else t
+
+
+def _word(x: dict, spoken: bool) -> str:
+    """One caption word. A keyword stays green for its whole group and grows
+    while it is said; any other word is yellow while it is said."""
+    w = _clean(x["word"])
+    if x.get("key"):
+        grow = "\\fscx112\\fscy112" if spoken else ""
+        return "{\\c" + KEY_COLOUR + grow + "}" + w + "{\\c&HFFFFFF&\\fscx100\\fscy100}"
+    return "{\\c" + SPOKEN + "}" + w + "{\\c&HFFFFFF&}" if spoken else w
+
+
+def build_ass(words: list, style: str, y: int, hook: str = "", hook_y: int = 300,
+              hook_seconds: float = 2.0, keys: bool = True) -> str:
+    """words: [{'word','start','end'}] on the final (cut) timeline. `hook` is
+    shown in a box for the first `hook_seconds`; `keys` colours `keywords()`."""
     size = 150 if style == "word" else 92
+    mark = keywords(words) if keys else set()
     head = (
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n"
         "WrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
@@ -165,7 +214,10 @@ def build_ass(words: list, style: str, y: int) -> str:
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Cap,Arial,{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,"
-        "100,100,0,0,1,7,2,5,40,40,40,1\n\n[Events]\n"
+        "100,100,0,0,1,7,2,5,40,40,40,1\n"
+        # BorderStyle 3: the outline colour is drawn as a box behind the text
+        "Style: Hook,Arial,64,&H00FFFFFF,&H00FFFFFF,&H30000000,&H00000000,-1,0,0,0,"
+        "100,100,0,0,3,14,0,5,70,70,40,1\n\n[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
     pos = f"{{\\an5\\pos(540,{y})}}"
@@ -174,11 +226,12 @@ def build_ass(words: list, style: str, y: int) -> str:
         for i, w in enumerate(words):
             end = words[i + 1]["start"] if i + 1 < len(words) else w["end"] + 0.3
             end = min(end, w["end"] + 0.6)
-            lines.append((w["start"], max(end, w["start"] + 0.05), pos + _clean(w["word"])))
+            col = "{\\c" + KEY_COLOUR + "}" if i in mark else ""
+            lines.append((w["start"], max(end, w["start"] + 0.05), pos + col + _clean(w["word"])))
     else:
         groups, cur = [], []
         for i, w in enumerate(words):
-            cur.append(w)
+            cur.append({**w, "key": i in mark})
             nxt = words[i + 1] if i + 1 < len(words) else None
             if (len(cur) == 3 or nxt is None or w["word"][-1:] in ".?!,"
                     or nxt["start"] - w["end"] > 0.5):
@@ -187,9 +240,7 @@ def build_ass(words: list, style: str, y: int) -> str:
         for g in groups:
             for i, w in enumerate(g):
                 end = g[i + 1]["start"] if i + 1 < len(g) else min(w["end"] + 0.3, g[-1]["end"] + 0.3)
-                text = " ".join(
-                    ("{\\c&H00FFFF&}" + _clean(x["word"]) + "{\\c&HFFFFFF&}") if j == i
-                    else _clean(x["word"]) for j, x in enumerate(g))
+                text = " ".join(_word(x, j == i) for j, x in enumerate(g))
                 lines.append((w["start"], max(end, w["start"] + 0.05), pos + text))
     # no overlapping events
     for i in range(len(lines) - 1):
@@ -197,6 +248,10 @@ def build_ass(words: list, style: str, y: int) -> str:
         lines[i] = (s, min(e, lines[i + 1][0]), t)
     body = "".join(f"Dialogue: 0,{_ts(s)},{_ts(e)},Cap,,0,0,0,,{t}\n"
                    for s, e, t in lines if e > s)
+    hook = hook_text(hook)
+    if hook and hook_seconds > 0:
+        body += (f"Dialogue: 1,{_ts(0)},{_ts(hook_seconds)},Hook,,0,0,0,,"
+                 "{\\an5\\pos(540," + str(int(hook_y)) + ")\\fad(0,200)}" + hook + "\n")
     return head + body
 
 
@@ -269,7 +324,7 @@ def encoder(cfg: dict) -> str:
 
 
 def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
-              caption_style: str = None) -> dict:
+              caption_style: str = None, hook: str = "") -> dict:
     """Render one vertical clip. Returns {'layout', 'duration', 'cuts', 'punches'}."""
     src, out_path, work_dir = (Path(p).resolve() for p in (src, out_path, work_dir))
     info = probe(src)
@@ -309,7 +364,13 @@ def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
                   "start": remap(w["start"] - cs, intervals),
                   "end": remap(w["end"] - cs, intervals)} for w in window.words]
     ass = work_dir / f"captions_{os.getpid()}.ass"
-    ass.write_text(build_ass(cap_words, style, cap_y), encoding="utf-8")
+    total = sum(e - s for s, e in intervals)
+    hook = hook if cfg.get("hook_title", True) else ""
+    # the hook sits in the upper part; in a stack, low in the camera panel
+    hook_y = TOP_H - 110 if mode == "stack" else 300
+    ass.write_text(build_ass(cap_words, style, cap_y, hook, hook_y,
+                             min(float(cfg.get("hook_seconds") or 0), total),
+                             bool(cfg.get("caption_keywords", True))), encoding="utf-8")
 
     punches = punch_times(cap_words, sum(e - s for s, e in intervals),
                           float(cfg.get("punch_every") or 3.0))
@@ -352,4 +413,4 @@ def make_clip(src, window, cfg: dict, out_path: Path, work_dir: Path,
         tmp.unlink(missing_ok=True)
     return {"layout": mode, "duration": sum(e - s for s, e in intervals),
             "cuts": len(intervals) - 1, "punches": len(punches) if punch else 0,
-            "encoder": name}
+            "encoder": name, "hook": bool(hook_text(hook))}
