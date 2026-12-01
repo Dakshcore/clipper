@@ -17,6 +17,7 @@ clipper/.venv/Scripts/python -m clipper video <url>      # clip a finished video
 clipper/.venv/Scripts/python -m clipper watch            # poll the channels in config.yaml, clip while live
 clipper/.venv/Scripts/python -m clipper watch --minutes 5
 clipper/.venv/Scripts/python -m clipper list             # list clips in clipper/out
+clipper/.venv/Scripts/python -m clipper review           # local page to mark clips keep or drop
 clipper/.venv/Scripts/python -m clipper --config other.yaml video <url>
 clipper/.venv/Scripts/python -m pytest clipper/tests -q
 ```
@@ -763,3 +764,29 @@ Not verified: a full day with the judge running at 20:15. If each look takes
 60 s, 40 looks do not fit in the 45 minutes before 21:00. In deferred mode
 more action clips are rendered (the live look used to drop most of them);
 they score high before the look, so they can use up looks.
+
+### Review page: keep or drop by hand (2026-12-01)
+
+`python -m clipper review` serves a page at http://127.0.0.1:8765/ on this
+computer only. It lists the clips of the last 24 hours that have no label,
+best score first, plays the open one and takes Keep, Drop and Undo (keys K,
+D, U; arrows move).
+
+- Drop sets the sidecar score to 0, so the publisher passes the clip over.
+- Keep sets it to 1, so your picks go out ahead of the model's.
+- Undo puts back the score the clip had.
+- A labelled clip is left alone by the daily picture check.
+- Every label is saved in `work/labels.json` with the score before, the
+  platform, the length, whether it was an action clip and the two score ends
+  from `work/looks/`. These are the labels to test the scorer against later.
+
+The server answers only requests whose Host and Origin are its own address,
+takes labels as JSON only, and serves nothing but the page, the clip list
+and the mp4 files in `out/`.
+
+Checked in a browser against a copy of six clips in a temp folder: the list,
+the player, K and D, the counts and the saved scores. Two faults found and
+fixed there: two labels saved at the same moment collided on the labels
+file, and a second key pressed before the first was saved landed on the
+same clip. Not checked: the page on the real `out/` folder, since a label
+there changes what gets published.

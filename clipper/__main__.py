@@ -1,4 +1,4 @@
-"""CLI: python -m clipper video <url> | watch | list"""
+"""CLI: python -m clipper video <url> | watch | list | review"""
 import argparse
 import sys
 
@@ -58,6 +58,20 @@ def cmd_list(args, cfg) -> int:
     return 0
 
 
+def cmd_review(args, cfg) -> int:
+    from .review import serve
+    srv = serve(args.port)
+    log(f"review page: http://127.0.0.1:{srv.server_address[1]}/ (this computer only); "
+        "Ctrl+C to stop")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="clipper")
     ap.add_argument("--config", help="path to a config file (default clipper/config.yaml)")
@@ -67,6 +81,8 @@ def main() -> int:
     w = sub.add_parser("watch", help="watch the channels in config.yaml for live streams")
     w.add_argument("--minutes", type=float, help="stop after this many minutes")
     sub.add_parser("list", help="list clips in clipper/out")
+    r = sub.add_parser("review", help="open a local page to mark clips keep or drop")
+    r.add_argument("--port", type=int, default=8765)
     args = ap.parse_args()
     # Clip titles can hold characters the Windows console cannot print.
     for stream in (sys.stdout, sys.stderr):
@@ -74,7 +90,8 @@ def main() -> int:
             stream.reconfigure(errors="replace")
     load_env()
     cfg = load_config(args.config)
-    return {"video": cmd_video, "watch": cmd_watch, "list": cmd_list}[args.cmd](args, cfg)
+    return {"video": cmd_video, "watch": cmd_watch, "list": cmd_list,
+            "review": cmd_review}[args.cmd](args, cfg)
 
 
 if __name__ == "__main__":
