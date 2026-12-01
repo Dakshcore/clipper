@@ -60,6 +60,8 @@ DEFAULTS = {
     "punch_in": 1.08,
     "punch_every": 3.0,
     "game_banners": False,
+    "lag_warn_seconds": 120,
+    "lag_warn_segments": 3,
     "hook_title": True,
     "hook_seconds": 2.0,
     "caption_keywords": True,

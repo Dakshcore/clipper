@@ -135,3 +135,7 @@ caption_keywords: true    # numbers and stressed words in the captions are green
 # Game events (2026-12-01)
 game_banners: true        # the daily judge reads a big game banner (WASTED,
                           # MISSION PASSED) in the clip's end frame as an event
+
+# Reliability (2026-12-01)
+lag_warn_seconds: 120     # log a WARNING when a stream stays this far behind live
+lag_warn_segments: 3      # ... for this many segments in a row; 0 turns it off

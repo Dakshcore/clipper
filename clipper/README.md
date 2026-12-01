@@ -832,3 +832,26 @@ Limits: the banners in the test were drawn on, not real GTA 6 banners. Only
 one frame is checked, so a banner that is gone 0.5 s before the end is missed.
 Clips looked at live (between `judge_at` and `publish_at`) are not checked.
 No clip labels existed yet, so nothing was checked against labels.
+
+## Reliability: lag warning and keep-alive (2026-12-01)
+
+- **Lag warning.** When a stream is more than `lag_warn_seconds` (120) behind
+  live for `lag_warn_segments` (3) segments in a row, the log gets one line
+  starting with `WARNING`, and one `caught up` line when it recovers. One slow
+  segment is not reported. `lag_warn_segments: 0` turns it off.
+- **Keep-alive.** `keepalive.ps1` starts `clipper watch` when no such process
+  is running and does nothing otherwise. It keeps the last run's logs as
+  `work/watch-live.prev.log` and notes each start in `work/keepalive.log`.
+  It never starts the publisher. `keepalive.ps1 -Check` only reports.
+  Checked by stopping the clipper: the first run started it, the second run
+  started nothing.
+
+To run it every 10 minutes and at logon (PowerShell, as the normal user):
+
+    $a = New-ScheduledTaskAction -Execute powershell.exe -Argument '-NoProfile -WindowStyle Hidden -File "<path>\clipper\keepalive.ps1"'
+    $t = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 10)
+    Register-ScheduledTask -TaskName 'Clipper keep-alive' -Action $a -Trigger $t, (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME)
+
+Remove it with `Unregister-ScheduledTask -TaskName 'Clipper keep-alive'`.
+The task only catches a clipper that has stopped, not one that is running but
+stuck.

@@ -35,6 +35,14 @@ def is_starved(closed: int, elapsed: float, segment_seconds: float) -> bool:
     return closed < 0.5 * (elapsed / segment_seconds - 1)
 
 
+def lag_alarm(lags: list, limit: float, need: int) -> bool:
+    """True when the last `need` segments were all more than `limit` seconds
+    behind live. One slow segment is normal; a run of them is a problem."""
+    if limit <= 0 or need <= 0 or len(lags) < need:
+        return False
+    return all(x > limit for x in lags[-need:])
+
+
 def _key(url: str) -> str:
     url = norm_url(url)
     # YouTube channel ids are case sensitive: lowercasing one gives a dead link.
@@ -96,10 +104,13 @@ def _session(url: str, cfg: dict, stop: threading.Event) -> None:
     ACTIVE.add(sdir)
     chat = None
     processed, taken, chat_said, slow_said = 0, [], False, False
+    lags, late = [], False
+    lag_limit = float(cfg.get("lag_warn_seconds") or 0)
+    lag_need = int(cfg.get("lag_warn_segments") or 0)
 
     def work() -> None:
         """Process the segments that have closed since the last pass."""
-        nonlocal processed, chat_said
+        nonlocal processed, chat_said, late
         segs = rec.completed()
         todo = list(range(processed, len(segs)))
         if len(todo) > 1 and cfg.get("live_skip_when_behind", True):
@@ -130,6 +141,16 @@ def _session(url: str, cfg: dict, stop: threading.Event) -> None:
             lag = time.time() - (rec.origin() + seg_end)
             log(f"{tag}: processed up to {seg_end:.0f}s of stream, {len(made)} clip(s), "
                 f"{len(chat.times)} chat messages so far, {lag:.0f}s behind live")
+            lags.append(lag)
+            del lags[:-max(lag_need, 1)]
+            if lag_alarm(lags, lag_limit, lag_need):
+                if not late:
+                    log(f"WARNING {tag}: the last {lag_need} segments were all more than "
+                        f"{lag_limit:.0f}s behind live (now {lag:.0f}s)")
+                late = True
+            elif late and lag <= lag_limit:
+                log(f"{tag}: caught up, {lag:.0f}s behind live")
+                late = False
             processed = len(segs) if len(todo) == 1 else i + 1
             # segment i is still needed for the next window; earlier ones are done
             _mark(sdir, [p.name for p, _, _ in segs[:processed - 1]])
