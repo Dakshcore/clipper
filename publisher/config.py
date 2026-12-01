@@ -24,7 +24,15 @@ DEFAULTS = {
     "poll_seconds": 30,
     "youtube": {"api_daily_upload_limit": 100, "category_id": "22",
                 "made_for_kids": False, "notify_subscribers": False},
+    # the two daily limits below are this project's own cautious caps, not
+    # numbers published by TikTok or Meta
+    "tiktok": {"api_daily_upload_limit": 10, "privacy_level": "SELF_ONLY",
+               "disable_duet": False, "disable_stitch": False, "disable_comment": False},
+    "instagram": {"api_daily_upload_limit": 10, "api_version": "", "share_to_feed": True,
+                  "poll_seconds": 5, "wait_seconds": 300},
 }
+NESTED = ("youtube", "tiktok", "instagram")
+KNOWN = NESTED
 
 
 def load_env(path: Path = ROOT / ".env") -> None:
@@ -44,7 +52,11 @@ def load_config(path=None) -> dict:
     path = Path(path) if path else ROOT / "config.yaml"
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     cfg = {**DEFAULTS, **data}
-    cfg["youtube"] = {**DEFAULTS["youtube"], **(data.get("youtube") or {})}
+    for name in NESTED:
+        cfg[name] = {**DEFAULTS[name], **(data.get(name) or {})}
+    unknown = [d for d in cfg["destinations"] if d not in KNOWN]
+    if unknown:
+        raise ValueError(f"unknown destinations {unknown}; known: {list(KNOWN)}")
     if cfg["privacy_status"] not in PRIVACY:
         raise ValueError(f"privacy_status must be one of {PRIVACY}")
     if cfg["dry_run"] is not True and cfg["dry_run"] is not False:

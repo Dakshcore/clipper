@@ -99,7 +99,8 @@ One status per clip per destination: `pending`, `uploaded`, `failed`, `skipped`.
 
 Subclass `adapters/base.py:Adapter` with `upload(clip, metadata) -> id` and
 `status(id) -> dict`, register it in `__main__.py:make_publisher`, and add its
-name to `destinations`. Only YouTube exists now.
+name to `destinations`. YouTube, TikTok and Instagram exist; only YouTube
+is turned on.
 
 ## Owner setup for real uploads (one time)
 
@@ -210,3 +211,68 @@ Network errors during an upload (2026-11-21, `pytest publisher/tests -q`: 23 pas
 - Checked by a unit test with a fake request only. No real upload has been
   interrupted to test it. A publisher that was already running keeps the old
   code until it is restarted.
+
+## TikTok and Instagram (2026-12-01, off, accounts are placeholders)
+
+Both adapters are written and tested against fake servers. Neither has ever
+talked to the real TikTok or Meta: there is no account, app or token yet. The
+values in `.env.example` are empty on purpose. `destinations` is still
+`[youtube]`.
+
+How each one posts (official APIs only, no browser automation):
+
+- **TikTok** (`adapters/tiktok.py`): Content Posting API, Direct Post. It asks
+  `creator_info` which privacy levels the account allows, calls
+  `/v2/post/publish/video/init/` with `source: FILE_UPLOAD`, then PUTs the
+  file to the upload address TikTok returns. The caption is the title plus
+  hashtags, cut to 2200 UTF-16 units. `tiktok.privacy_level` is `SELF_ONLY`
+  (only you can see the post) until you change it.
+- **Instagram** (`adapters/instagram.py`): Reels through Meta's resumable
+  upload. It creates a `REELS` container with `upload_type=resumable`, POSTs
+  the file to the `rupload.facebook.com` address Meta returns, waits until
+  the container is `FINISHED`, then calls `media_publish`. Instagram has no
+  private posts, so this adapter refuses to post unless `privacy_status` is
+  `public`.
+
+To turn one on (you do these yourself; nothing here does them for you):
+
+1. TikTok: make an app at developers.tiktok.com with the Content Posting API
+   and the `video.publish` scope, authorize your own account, and put
+   `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`, `TIKTOK_REFRESH_TOKEN` in
+   `.env`. The adapter saves the current token in `.secrets/tiktok_token.json`
+   (git-ignored).
+2. Instagram: make the account a professional account, make a Meta app with
+   Facebook Login for Business, and put `INSTAGRAM_ACCESS_TOKEN` and
+   `INSTAGRAM_USER_ID` in `.env`. The token is not refreshed by this code;
+   when it expires, put a new one in.
+3. Add `tiktok` or `instagram` to `destinations` in `config.yaml`.
+
+Do step 3 last. A destination in the list without details uploads nothing and
+does not stop YouTube, but at `publish_at` it still picks its best
+`daily_best` clips and passes the rest over for that destination for good.
+
+What happens when something goes wrong:
+
+- No details: one log line, that destination is left out of the pass.
+- Refused before a post exists (sign-in refused, privacy level not allowed,
+  TikTok or Meta says no): the clip stays `pending` and is tried again on a
+  later pass. The other destinations carry on.
+- Refused after the post was started (bytes rejected, Meta could not process
+  the video): the clip is `failed` and is not retried, as with YouTube.
+
+Sources and limits of this work:
+
+- Instagram request formats come from Meta's "Upload Video to Meta Servers"
+  page (updated 2026-03-15), read on 2026-12-01.
+- developers.tiktok.com would not load on 2026-12-01 (HTTP 503), so the TikTok
+  request formats come from search excerpts of TikTok's docs and third-party
+  guides. The token refresh call and the rule that an unaudited app can only
+  post as `SELF_ONLY` were not checked against a TikTok page. Check them
+  against the docs before the first real post.
+- The `api_daily_upload_limit: 10` for each is this project's own cautious
+  cap, not a number published by TikTok or Meta.
+- Not handled: Instagram token refresh, a custom Reel cover, checking the
+  clip's size and length against each platform's limits, and TikTok's
+  post-status check after upload (`status()` exists but nothing calls it).
+- Tests: `pytest publisher/tests -q` gives 46 passed, 16 of them in
+  `tests/test_social.py`. All use fakes. No real post has ever been made.

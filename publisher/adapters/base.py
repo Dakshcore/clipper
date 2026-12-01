@@ -10,6 +10,18 @@ class UploadBlocked(RuntimeError):
     not_started = True
 
 
+class NotSetUp(RuntimeError):
+    """The destination has no account details yet. Only this destination is
+    left out of the pass; the others carry on."""
+
+
+class DestinationBlocked(RuntimeError):
+    """This destination refused before anything was created there. The clip
+    stays pending and this destination is left alone until the next pass.
+    Unlike UploadBlocked it does not stop the other destinations."""
+    not_started = True
+
+
 class Adapter(ABC):
     """One destination. Add a platform by subclassing this."""
 

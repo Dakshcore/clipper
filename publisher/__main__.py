@@ -13,7 +13,16 @@ def make_publisher(cfg) -> Publisher:
     def youtube():
         from .adapters.youtube import YouTubeAdapter
         return YouTubeAdapter(cfg)
-    return Publisher(cfg, State(STATE_FILE), {"youtube": youtube})
+
+    def tiktok():
+        from .adapters.tiktok import TikTokAdapter
+        return TikTokAdapter(cfg)
+
+    def instagram():
+        from .adapters.instagram import InstagramAdapter
+        return InstagramAdapter(cfg)
+    return Publisher(cfg, State(STATE_FILE),
+                     {"youtube": youtube, "tiktok": tiktok, "instagram": instagram})
 
 
 def once(cfg) -> int:

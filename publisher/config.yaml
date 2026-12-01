@@ -29,3 +29,21 @@ youtube:
   category_id: "24"           # Entertainment (stream clips in general)
   made_for_kids: false
   notify_subscribers: false
+
+# TikTok and Instagram (2026-12-01). Both are OFF: they are not in
+# `destinations` above. The account details are placeholders in .env.
+# To turn one on: fill in its .env values, then add it to `destinations`.
+tiktok:
+  api_daily_upload_limit: 10  # our own cautious cap, not a TikTok number
+  privacy_level: SELF_ONLY    # SELF_ONLY | MUTUAL_FOLLOW_FRIENDS | FOLLOWER_OF_CREATOR |
+                              # PUBLIC_TO_EVERYONE. TikTok only accepts SELF_ONLY
+                              # until it has audited your app.
+  disable_duet: false
+  disable_stitch: false
+  disable_comment: false
+instagram:
+  api_daily_upload_limit: 10  # our own cautious cap, not a Meta number
+  api_version: ""             # e.g. v23.0; empty = Meta's default version
+  share_to_feed: true
+  poll_seconds: 5             # how often to ask if Meta finished processing
+  wait_seconds: 300           # give up (and do not publish) after this long
